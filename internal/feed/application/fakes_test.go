@@ -368,18 +368,18 @@ type emailKey struct {
 }
 
 type fakeAuthorSource struct {
-	mutex          sync.Mutex
-	members        map[string]domain.OrganizationMembers
-	membersErr     map[string]error
-	users          map[string]domain.Author
-	findByIDErr    error
-	emailMatches   map[emailKey][]domain.Author
-	emailErr       map[string]error
-	memberCalls    map[string]int
-	findByIDCalls  []string
-	findByEmailKey []emailKey
-	// releaseMembers, when set, makes every Members call wait until it is closed.
-	releaseMembers chan struct{}
+	mutex               sync.Mutex
+	members             map[string]domain.OrganizationMembers
+	membersErr          map[string]error
+	users               map[string]domain.Author
+	findByIDErr         error
+	emailMatches        map[emailKey][]domain.Author
+	emailErr            map[string]error
+	memberCalls         map[string]int
+	findByIDCalls       []string
+	findByEmailKey      []emailKey
+	releaseMembers      chan struct{}
+	callWithoutDeadline bool
 }
 
 func newFakeAuthorSource() *fakeAuthorSource {
@@ -393,13 +393,20 @@ func newFakeAuthorSource() *fakeAuthorSource {
 	}
 }
 
-func (source *fakeAuthorSource) Members(_ context.Context, organization string) (domain.OrganizationMembers, error) {
+func (source *fakeAuthorSource) Members(ctx context.Context, organization string) (domain.OrganizationMembers, error) {
 	source.mutex.Lock()
 	source.memberCalls[organization]++
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		source.callWithoutDeadline = true
+	}
 	release := source.releaseMembers
 	source.mutex.Unlock()
 	if release != nil {
-		<-release
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return domain.OrganizationMembers{}, ctx.Err()
+		}
 	}
 	source.mutex.Lock()
 	defer source.mutex.Unlock()

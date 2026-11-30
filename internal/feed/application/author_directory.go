@@ -24,6 +24,7 @@ type AuthorDirectory struct {
 	logger    *slog.Logger
 	mutex     sync.Mutex
 	entries   map[string]authorCacheEntry
+	failedAt  map[string]time.Time
 	refreshes singleflight.Group
 }
 
@@ -35,7 +36,14 @@ type authorCacheEntry struct {
 	fetchedAt time.Time
 }
 
-type memberLists struct {
+type organizationCacheState struct {
+	entry      authorCacheEntry
+	stored     bool
+	fresh      bool
+	retryLater bool
+}
+
+type organizationMemberLists struct {
 	authors    []domain.Author
 	read       int
 	failed     int
@@ -51,6 +59,7 @@ func NewAuthorDirectory(params domain.AuthorDirectoryParams) *AuthorDirectory {
 		cacheTTL: params.Settings.CacheTTL,
 		logger:   params.Logger,
 		entries:  map[string]authorCacheEntry{},
+		failedAt: map[string]time.Time{},
 	}
 }
 
@@ -88,7 +97,7 @@ func (directory *AuthorDirectory) Resolve(ctx context.Context, value string) (do
 	}
 	switch directory.source.IDForm(value) {
 	case domain.AuthorIDFormStable:
-		return directory.resolveStableID(ctx, organizations, value), nil
+		return directory.resolveStableID(ctx, value), nil
 	case domain.AuthorIDFormAlias:
 		return directory.resolveAlias(ctx, value)
 	}
@@ -100,12 +109,16 @@ func (directory *AuthorDirectory) Resolve(ctx context.Context, value string) (do
 
 // Cached implements domain.AuthorDirectory.
 func (directory *AuthorDirectory) Cached(ids []string) map[string]domain.Author {
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
 	cached := make(map[string]domain.Author, len(ids))
 	directory.mutex.Lock()
 	defer directory.mutex.Unlock()
 	for _, entry := range directory.entries {
 		for _, author := range entry.members {
-			if slices.Contains(ids, author.ID) {
+			if wanted[author.ID] {
 				cached[author.ID] = author
 			}
 		}
@@ -113,11 +126,10 @@ func (directory *AuthorDirectory) Cached(ids []string) map[string]domain.Author 
 	return cached
 }
 
-func (directory *AuthorDirectory) resolveStableID(ctx context.Context, organizations []string, id string) domain.AuthorLookup {
+func (directory *AuthorDirectory) resolveStableID(ctx context.Context, id string) domain.AuthorLookup {
 	lookup := domain.AuthorLookup{Value: id}
-	lists := directory.memberLists(ctx, organizations)
-	if index := slices.IndexFunc(lists.authors, func(author domain.Author) bool { return author.ID == id }); index >= 0 {
-		lookup.Matches, lookup.Verified = []domain.Author{lists.authors[index]}, true
+	if cached, found := directory.Cached([]string{id})[id]; found {
+		lookup.Matches, lookup.Verified = []domain.Author{cached}, true
 		return lookup
 	}
 	author, found, err := directory.source.FindByID(ctx, id)
@@ -207,8 +219,8 @@ func (directory *AuthorDirectory) organizations() []string {
 	return slices.Compact(organizations)
 }
 
-func (directory *AuthorDirectory) memberLists(ctx context.Context, organizations []string) memberLists {
-	var lists memberLists
+func (directory *AuthorDirectory) memberLists(ctx context.Context, organizations []string) organizationMemberLists {
+	var lists organizationMemberLists
 	for _, organization := range organizations {
 		entry, available := directory.organizationMembers(ctx, organization)
 		if !available {
@@ -224,36 +236,51 @@ func (directory *AuthorDirectory) memberLists(ctx context.Context, organizations
 }
 
 func (directory *AuthorDirectory) organizationMembers(ctx context.Context, organization string) (authorCacheEntry, bool) {
-	if entry, fresh := directory.freshEntry(organization); fresh {
-		return entry, true
+	state := directory.cacheState(organization)
+	if state.fresh || state.retryLater {
+		return state.entry, state.stored
 	}
-	result, err, _ := directory.refreshes.Do(organization, func() (any, error) {
-		return directory.refresh(ctx, organization)
+	refreshed := directory.refreshes.DoChan(organization, func() (any, error) {
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), domain.AuthorDirectoryRefreshTimeout)
+		defer cancel()
+		return directory.refresh(refreshCtx, organization)
 	})
-	if err != nil {
-		return authorCacheEntry{}, false
+	select {
+	case result := <-refreshed:
+		if result.Err != nil {
+			return authorCacheEntry{}, false
+		}
+		entry, _ := result.Val.(authorCacheEntry)
+		return entry, true
+	case <-ctx.Done():
+		return state.entry, state.stored
 	}
-	entry, _ := result.(authorCacheEntry)
-	return entry, true
 }
 
 func (directory *AuthorDirectory) refresh(ctx context.Context, organization string) (authorCacheEntry, error) {
-	if entry, fresh := directory.freshEntry(organization); fresh {
-		return entry, nil
+	state := directory.cacheState(organization)
+	if state.fresh || state.retryLater {
+		if !state.stored {
+			return authorCacheEntry{}, domain.ErrAuthorDirectoryUnavailable
+		}
+		return state.entry, nil
 	}
 	members, err := directory.source.Members(ctx, organization)
 	if err != nil {
-		return directory.storedEntryAfterFailure(ctx, organization, err)
+		return directory.recordFailure(ctx, organization, err)
 	}
 	entry := authorCacheEntry{members: members.Authors, truncated: members.Truncated, fetchedAt: directory.clock.Now()}
 	directory.mutex.Lock()
 	directory.entries[organization] = entry
+	delete(directory.failedAt, organization)
 	directory.mutex.Unlock()
 	return entry, nil
 }
 
-func (directory *AuthorDirectory) storedEntryAfterFailure(ctx context.Context, organization string, err error) (authorCacheEntry, error) {
+func (directory *AuthorDirectory) recordFailure(ctx context.Context, organization string, err error) (authorCacheEntry, error) {
+	failedAt := directory.clock.Now()
 	directory.mutex.Lock()
+	directory.failedAt[organization] = failedAt
 	entry, stored := directory.entries[organization]
 	directory.mutex.Unlock()
 	if !stored {
@@ -265,12 +292,18 @@ func (directory *AuthorDirectory) storedEntryAfterFailure(ctx context.Context, o
 	return entry, nil
 }
 
-func (directory *AuthorDirectory) freshEntry(organization string) (authorCacheEntry, bool) {
+func (directory *AuthorDirectory) cacheState(organization string) organizationCacheState {
 	now := directory.clock.Now()
 	directory.mutex.Lock()
 	defer directory.mutex.Unlock()
 	entry, stored := directory.entries[organization]
-	return entry, stored && now.Sub(entry.fetchedAt) < directory.cacheTTL
+	failedAt, failed := directory.failedAt[organization]
+	return organizationCacheState{
+		entry:      entry,
+		stored:     stored,
+		fresh:      stored && now.Sub(entry.fetchedAt) < directory.cacheTTL,
+		retryLater: failed && now.Sub(failedAt) < domain.AuthorDirectoryRetryInterval,
+	}
 }
 
 func (directory *AuthorDirectory) logUnavailable(ctx context.Context, organization string, err error) {

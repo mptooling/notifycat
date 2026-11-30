@@ -29,6 +29,7 @@ var (
 	carol         = domain.Author{ID: "557058:carol", Nickname: "carol", Name: "Alina Smith"}
 	alexFirst     = domain.Author{ID: "557058:alex-a", Nickname: "alex", Name: "Alex Adams"}
 	alexSecond    = domain.Author{ID: "557058:alex-b", Nickname: "alex", Name: "Alex Brown"}
+	amy           = domain.Author{ID: "557058:amy", Nickname: "Amy", Name: "Amy Wu"}
 )
 
 type authorDirectoryFixture struct {
@@ -68,7 +69,7 @@ func sourceError(organization string, reason domain.AuthorSourceFailure, status 
 
 func TestAuthorDirectory_ListMergesOrganizationsAndSorts(t *testing.T) {
 	source := newFakeAuthorSource()
-	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{bob, alexSecond, alice}}
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{bob, alexSecond, amy, alice}}
 	source.members["beta"] = domain.OrganizationMembers{Authors: []domain.Author{alexFirst, alice}}
 	catalog := &fakeCatalog{repositories: []string{"acme/api", "ACME/web"}, organizations: []string{"Beta"}}
 	fixture := newAuthorDirectoryFixture(source, catalog)
@@ -76,7 +77,7 @@ func TestAuthorDirectory_ListMergesOrganizationsAndSorts(t *testing.T) {
 	authors, err := fixture.directory.List(context.Background(), "")
 
 	require.NoError(t, err)
-	assert.Equal(t, []domain.Author{alexFirst, alexSecond, alice, bob}, authors)
+	assert.Equal(t, []domain.Author{alexFirst, alexSecond, alice, amy, bob}, authors)
 	assert.Equal(t, 1, source.membersCallsFor("acme"))
 	assert.Equal(t, 1, source.membersCallsFor("beta"))
 }
@@ -147,6 +148,100 @@ func TestAuthorDirectory_ConcurrentMissesShareOneCall(t *testing.T) {
 		require.NoError(t, errs[caller])
 		assert.Equal(t, []domain.Author{alice, bob}, results[caller])
 	}
+}
+
+func TestAuthorDirectory_CancelledFirstCallerDoesNotFailTheOthers(t *testing.T) {
+	source := newFakeAuthorSource()
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{alice, bob}}
+	source.releaseMembers = make(chan struct{})
+	fixture := newAuthorDirectoryFixture(source, &fakeCatalog{repositories: []string{"acme/api"}})
+	firstCtx, cancelFirst := context.WithCancel(context.Background())
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := fixture.directory.List(firstCtx, "")
+		firstDone <- err
+	}()
+	require.Eventually(t, func() bool { return source.membersCallsFor("acme") > 0 }, time.Second, time.Millisecond)
+	type listResult struct {
+		authors []domain.Author
+		err     error
+	}
+	secondDone := make(chan listResult, 1)
+	go func() {
+		authors, err := fixture.directory.List(context.Background(), "")
+		secondDone <- listResult{authors: authors, err: err}
+	}()
+
+	cancelFirst()
+
+	select {
+	case <-firstDone:
+	case <-time.After(time.Second):
+		require.FailNow(t, "a cancelled caller stops waiting for the shared refresh")
+	}
+	close(source.releaseMembers)
+	second := <-secondDone
+	require.NoError(t, second.err)
+	assert.Equal(t, []domain.Author{alice, bob}, second.authors)
+	assert.Equal(t, 1, source.membersCallsFor("acme"))
+	assert.False(t, source.callWithoutDeadline, "the shared refresh has its own timeout")
+	assert.NotContains(t, fixture.logs.String(), "level=WARN")
+}
+
+func TestAuthorDirectory_FailedRefreshIsNotRetriedWithinTheInterval(t *testing.T) {
+	testCases := []struct {
+		name        string
+		withEntry   bool
+		wantAuthors []domain.Author
+		wantErr     error
+		wantMessage string
+	}{
+		{name: "without an entry", wantErr: domain.ErrAuthorDirectoryUnavailable, wantMessage: "feed author directory unavailable"},
+		{name: "with an old entry", withEntry: true, wantAuthors: []domain.Author{alice, bob}, wantMessage: "feed author directory refresh failed"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := newFakeAuthorSource()
+			source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{alice, bob}}
+			fixture := newAuthorDirectoryFixture(source, &fakeCatalog{repositories: []string{"acme/api"}})
+			if testCase.withEntry {
+				_, err := fixture.directory.List(context.Background(), "")
+				require.NoError(t, err)
+				fixture.clock.advance(authorCacheTTL)
+			}
+			source.setMembersErr("acme", sourceError("acme", domain.AuthorSourceFailureRequestFailed, 0))
+			_, _ = fixture.directory.List(context.Background(), "")
+			fixture.clock.advance(domain.AuthorDirectoryRetryInterval - time.Second)
+
+			authors, err := fixture.directory.List(context.Background(), "")
+
+			assert.ErrorIs(t, err, testCase.wantErr)
+			assert.Equal(t, testCase.wantAuthors, authors)
+			wantCalls := 1
+			if testCase.withEntry {
+				wantCalls = 2
+			}
+			assert.Equal(t, wantCalls, source.membersCallsFor("acme"), "a failed refresh is not retried within the interval")
+			assert.Equal(t, 1, strings.Count(fixture.logs.String(), testCase.wantMessage))
+		})
+	}
+}
+
+func TestAuthorDirectory_FailedRefreshIsRetriedAfterTheInterval(t *testing.T) {
+	source := newFakeAuthorSource()
+	source.membersErr["acme"] = sourceError("acme", domain.AuthorSourceFailureRequestFailed, 0)
+	fixture := newAuthorDirectoryFixture(source, &fakeCatalog{repositories: []string{"acme/api"}})
+	_, err := fixture.directory.List(context.Background(), "")
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	fixture.clock.advance(domain.AuthorDirectoryRetryInterval)
+	source.setMembersErr("acme", nil)
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{alice, bob}}
+
+	authors, err := fixture.directory.List(context.Background(), "")
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.Author{alice, bob}, authors)
+	assert.Equal(t, 2, source.membersCallsFor("acme"))
 }
 
 func TestAuthorDirectory_ListServesAnOldEntryWhenARefreshFails(t *testing.T) {
@@ -336,6 +431,8 @@ func TestAuthorDirectory_ResolveNotFoundInATruncatedListIsUnavailable(t *testing
 
 func TestAuthorDirectory_ResolveStableIDInTheListNeedsNoLookup(t *testing.T) {
 	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+	_, err := fixture.directory.List(context.Background(), "")
+	require.NoError(t, err)
 
 	lookup, err := fixture.directory.Resolve(context.Background(), carol.ID)
 
@@ -355,6 +452,34 @@ func TestAuthorDirectory_ResolveStableIDOutsideTheWorkspaceIsVerifiedByLookup(t 
 	require.NoError(t, err)
 	assert.Equal(t, domain.AuthorLookup{Value: outsider.ID, Matches: []domain.Author{outsider}, Verified: true}, lookup)
 	assert.Equal(t, []string{outsider.ID}, source.findByIDCalls)
+}
+
+func TestAuthorDirectory_ResolveStableIDOnAColdCacheCallsOnlyFindByID(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.users[carol.ID] = carol
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), carol.ID)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.AuthorLookup{Value: carol.ID, Matches: []domain.Author{carol}, Verified: true}, lookup)
+	assert.Empty(t, source.memberCalls, "a stable ID never fills the cache")
+	assert.Equal(t, []string{carol.ID}, source.findByIDCalls)
+}
+
+func TestAuthorDirectory_ResolveStableIDWhenEveryOrganizationFailsIsVerifiedByLookup(t *testing.T) {
+	source := newFakeAuthorSource()
+	source.membersErr["acme"] = sourceError("acme", domain.AuthorSourceFailureForbidden, 403)
+	source.membersErr["beta"] = sourceError("beta", domain.AuthorSourceFailureForbidden, 403)
+	source.users[carol.ID] = carol
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+	_, err := fixture.directory.List(context.Background(), "")
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+
+	lookup, err := fixture.directory.Resolve(context.Background(), carol.ID)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.AuthorLookup{Value: carol.ID, Matches: []domain.Author{carol}, Verified: true}, lookup)
 }
 
 func TestAuthorDirectory_ResolveStableIDThatTheHostDoesNotKnowIsUnknown(t *testing.T) {

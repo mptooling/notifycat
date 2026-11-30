@@ -37,5 +37,11 @@ const (
 	EmailSeparator                  = "@"
 )
 
+// AuthorDirectoryRefreshTimeout caps one shared refresh of an organization's member list.
+const AuthorDirectoryRefreshTimeout = time.Minute
+
+// AuthorDirectoryRetryInterval is how long the author directory waits before it asks the host again after a failed refresh.
+const AuthorDirectoryRetryInterval = time.Minute
+
 // DayLayout formats the day of the party loads.
 const DayLayout = "2006-01-02"
