@@ -158,6 +158,9 @@ type fakePullRequestStore struct {
 	findErr               error
 	findCalls             int
 	findKeys              []domain.PullRequestKey
+	changedByAuthors      []domain.PullRequest
+	changedByAuthorsErr   error
+	authorSinceCalls      []domain.AuthorSinceQuery
 }
 
 func (store *fakePullRequestStore) Find(_ context.Context, key domain.PullRequestKey) (domain.PullRequest, bool, error) {
@@ -213,8 +216,12 @@ func (store *fakePullRequestStore) Repositories(context.Context) ([]string, erro
 	return store.repositories, store.repositoryErr
 }
 
-func (store *fakePullRequestStore) ChangedSinceByAuthors(context.Context, domain.AuthorSinceQuery) ([]domain.PullRequest, error) {
-	return nil, errors.New("not used in this test")
+func (store *fakePullRequestStore) ChangedSinceByAuthors(_ context.Context, query domain.AuthorSinceQuery) ([]domain.PullRequest, error) {
+	store.authorSinceCalls = append(store.authorSinceCalls, query)
+	if store.changedByAuthorsErr != nil {
+		return nil, store.changedByAuthorsErr
+	}
+	return store.changedByAuthors, nil
 }
 
 func (store *fakePullRequestStore) ChangedSince(_ context.Context, query domain.SinceQuery) ([]domain.PullRequest, error) {
@@ -233,13 +240,16 @@ func (recorded *callLog) add(call string) {
 }
 
 type fakeDeliveryStore struct {
-	claims      []domain.Claim
-	claimed     []domain.PullRequest
-	claimErr    error
-	partyClaims []domain.PartyClaim
-	partyResult domain.PartyClaimResult
-	partyErr    error
-	calls       *callLog
+	claims         []domain.Claim
+	claimed        []domain.PullRequest
+	claimErr       error
+	partyClaims    []domain.PartyClaim
+	partyResult    domain.PartyClaimResult
+	partyErr       error
+	authorClaims   []domain.AuthorClaim
+	authorClaimed  []domain.PullRequest
+	authorClaimErr error
+	calls          *callLog
 }
 
 func (store *fakeDeliveryStore) Claim(_ context.Context, claim domain.Claim) ([]domain.PullRequest, error) {
@@ -251,8 +261,13 @@ func (store *fakeDeliveryStore) Claim(_ context.Context, claim domain.Claim) ([]
 	return store.claimed, nil
 }
 
-func (store *fakeDeliveryStore) ClaimAuthors(context.Context, domain.AuthorClaim) ([]domain.PullRequest, error) {
-	return nil, errors.New("not used in this test")
+func (store *fakeDeliveryStore) ClaimAuthors(_ context.Context, claim domain.AuthorClaim) ([]domain.PullRequest, error) {
+	store.calls.add("claim authors")
+	store.authorClaims = append(store.authorClaims, claim)
+	if store.authorClaimErr != nil {
+		return nil, store.authorClaimErr
+	}
+	return store.authorClaimed, nil
 }
 
 func (store *fakeDeliveryStore) ClaimParty(_ context.Context, claim domain.PartyClaim) (domain.PartyClaimResult, error) {
@@ -262,6 +277,70 @@ func (store *fakeDeliveryStore) ClaimParty(_ context.Context, claim domain.Party
 		return domain.PartyClaimResult{}, store.partyErr
 	}
 	return store.partyResult, nil
+}
+
+type fakeAuthorSubscriptionStore struct {
+	subscriptions []domain.AuthorSubscription
+	listErr       error
+}
+
+func (store *fakeAuthorSubscriptionStore) seed(token string, authorIDs ...string) {
+	for _, authorID := range authorIDs {
+		store.subscriptions = append(store.subscriptions, domain.AuthorSubscription{
+			ID: int64(len(store.subscriptions) + 1), TokenID: token, AuthorID: authorID, CreatedAt: now,
+		})
+	}
+}
+
+func (store *fakeAuthorSubscriptionStore) List(_ context.Context, token string) ([]domain.AuthorSubscription, error) {
+	if store.listErr != nil {
+		return nil, store.listErr
+	}
+	var listed []domain.AuthorSubscription
+	for _, subscription := range store.subscriptions {
+		if subscription.TokenID == token {
+			listed = append(listed, subscription)
+		}
+	}
+	return listed, nil
+}
+
+func (*fakeAuthorSubscriptionStore) Add(context.Context, domain.NewAuthorSubscriptions) (int, error) {
+	return 0, errors.New("not used in this test")
+}
+
+func (*fakeAuthorSubscriptionStore) Delete(context.Context, string, int64) (domain.AuthorSubscription, error) {
+	return domain.AuthorSubscription{}, errors.New("not used in this test")
+}
+
+type fakeTargetFeed struct {
+	target       domain.SubscriptionTarget
+	claims       []domain.TargetClaim
+	claimed      []domain.PullRequest
+	claimErr     error
+	sinceQueries []domain.TargetSinceQuery
+	changed      []domain.PullRequest
+	sinceErr     error
+	calls        *callLog
+}
+
+func (target *fakeTargetFeed) Target() domain.SubscriptionTarget { return target.target }
+
+func (target *fakeTargetFeed) Claim(_ context.Context, claim domain.TargetClaim) ([]domain.PullRequest, error) {
+	target.calls.add("claim " + string(target.target))
+	target.claims = append(target.claims, claim)
+	if target.claimErr != nil {
+		return nil, target.claimErr
+	}
+	return target.claimed, nil
+}
+
+func (target *fakeTargetFeed) Since(_ context.Context, query domain.TargetSinceQuery) ([]domain.PullRequest, error) {
+	target.sinceQueries = append(target.sinceQueries, query)
+	if target.sinceErr != nil {
+		return nil, target.sinceErr
+	}
+	return target.changed, nil
 }
 
 type fetchRecord struct {

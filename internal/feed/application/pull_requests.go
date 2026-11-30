@@ -14,6 +14,7 @@ import (
 // PullRequests implements domain.PullRequests.
 type PullRequests struct {
 	subscriptions domain.SubscriptionStore
+	targets       []domain.TargetFeed
 	pullRequests  domain.PullRequestStore
 	deliveries    domain.DeliveryStore
 	fetches       domain.FetchStore
@@ -26,8 +27,13 @@ var _ domain.PullRequests = (*PullRequests)(nil)
 
 // NewPullRequests builds PullRequests.
 func NewPullRequests(params domain.PullRequestsParams) *PullRequests {
+	targets := slices.Clone(params.Targets)
+	slices.SortFunc(targets, func(left, right domain.TargetFeed) int {
+		return cmp.Compare(left.Target(), right.Target())
+	})
 	return &PullRequests{
 		subscriptions: params.Subscriptions,
+		targets:       targets,
 		pullRequests:  params.PullRequests,
 		deliveries:    params.Deliveries,
 		fetches:       params.Fetches,
@@ -42,6 +48,11 @@ type subscribedRepositories struct {
 	party []string
 }
 
+type targetDelivery struct {
+	target    domain.SubscriptionTarget
+	delivered []domain.PullRequest
+}
+
 // Next implements domain.PullRequests.
 func (feed *PullRequests) Next(ctx context.Context, subscriber domain.Subscriber) ([]domain.PullRequest, error) {
 	now := feed.clock.Now().UTC()
@@ -53,6 +64,10 @@ func (feed *PullRequests) Next(ctx context.Context, subscriber domain.Subscriber
 	if err != nil {
 		return nil, err
 	}
+	targeted, err := feed.claimTargets(ctx, subscriber, repositories.party, now)
+	if err != nil {
+		return nil, err
+	}
 	party, err := feed.claimParty(ctx, subscriber, repositories.party, now)
 	if err != nil {
 		return nil, err
@@ -60,8 +75,28 @@ func (feed *PullRequests) Next(ctx context.Context, subscriber domain.Subscriber
 	if err := feed.recordFetch(ctx, subscriber, now); err != nil {
 		return nil, err
 	}
-	feed.logDelivery(ctx, subscriber, solo, party)
-	return inDeliveryOrder(solo, party.Delivered), nil
+	feed.logDelivery(ctx, subscriber, solo, targeted, party)
+	delivered := [][]domain.PullRequest{solo, party.Delivered}
+	for _, delivery := range targeted {
+		delivered = append(delivered, delivery.delivered)
+	}
+	return inDeliveryOrder(delivered...), nil
+}
+
+func (feed *PullRequests) claimTargets(ctx context.Context, subscriber domain.Subscriber, partyRepositories []string, now time.Time) ([]targetDelivery, error) {
+	deliveries := make([]targetDelivery, 0, len(feed.targets))
+	for _, target := range feed.targets {
+		delivered, err := target.Claim(ctx, domain.TargetClaim{
+			TokenID:              subscriber.TokenID,
+			DeliveredAt:          now,
+			ExcludedRepositories: partyRepositories,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("claim %s pull requests: %w", target.Target(), err)
+		}
+		deliveries = append(deliveries, targetDelivery{target: target.Target(), delivered: delivered})
+	}
+	return deliveries, nil
 }
 
 func (feed *PullRequests) claimSolo(ctx context.Context, subscriber domain.Subscriber, repositories []string, now time.Time) ([]domain.PullRequest, error) {
@@ -103,10 +138,16 @@ func (feed *PullRequests) recordFetch(ctx context.Context, subscriber domain.Sub
 	return nil
 }
 
-func (feed *PullRequests) logDelivery(ctx context.Context, subscriber domain.Subscriber, solo []domain.PullRequest, party domain.PartyClaimResult) {
-	if count := len(solo) + len(party.Delivered); count > 0 {
-		feed.logger.InfoContext(ctx, "feed pull requests delivered",
-			"user", subscriber.User, "token_id", subscriber.TokenID, "count", count, "party", len(party.Delivered))
+func (feed *PullRequests) logDelivery(ctx context.Context, subscriber domain.Subscriber, solo []domain.PullRequest, targeted []targetDelivery, party domain.PartyClaimResult) {
+	count := len(solo) + len(party.Delivered)
+	targetCounts := make([]any, 0, 2*len(targeted))
+	for _, delivery := range targeted {
+		count += len(delivery.delivered)
+		targetCounts = append(targetCounts, string(delivery.target), len(delivery.delivered))
+	}
+	if count > 0 {
+		fields := append([]any{"user", subscriber.User, "token_id", subscriber.TokenID, "count", count, "party", len(party.Delivered)}, targetCounts...)
+		feed.logger.InfoContext(ctx, "feed pull requests delivered", fields...)
 	}
 	if party.Taken > 0 || party.Waiting > 0 {
 		feed.logger.DebugContext(ctx, "feed party pull requests held",
@@ -142,7 +183,27 @@ func (feed *PullRequests) Since(ctx context.Context, subscriber domain.Subscribe
 			return nil, fmt.Errorf("pull requests received since: %w", err)
 		}
 	}
-	return inDeliveryOrder(changed, received), nil
+	targeted, err := feed.targetsSince(ctx, subscriber, repositories.party, since)
+	if err != nil {
+		return nil, err
+	}
+	return inDeliveryOrder(withoutDuplicates(changed, received, targeted)), nil
+}
+
+func (feed *PullRequests) targetsSince(ctx context.Context, subscriber domain.Subscriber, partyRepositories []string, since time.Time) ([]domain.PullRequest, error) {
+	var changed []domain.PullRequest
+	for _, target := range feed.targets {
+		targetChanged, err := target.Since(ctx, domain.TargetSinceQuery{
+			TokenID:              subscriber.TokenID,
+			Since:                since,
+			ExcludedRepositories: partyRepositories,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%s pull requests changed since: %w", target.Target(), err)
+		}
+		changed = append(changed, targetChanged...)
+	}
+	return changed, nil
 }
 
 func (feed *PullRequests) resolveRepositories(ctx context.Context, subscriber domain.Subscriber) (subscribedRepositories, error) {
@@ -190,10 +251,31 @@ func (repositories *subscribedRepositories) contains(repository string) bool {
 	return slices.Contains(repositories.solo, repository) || slices.Contains(repositories.party, repository)
 }
 
-func inDeliveryOrder(first, second []domain.PullRequest) []domain.PullRequest {
-	merged := make([]domain.PullRequest, 0, len(first)+len(second))
-	merged = append(merged, first...)
-	merged = append(merged, second...)
+func withoutDuplicates(groups ...[]domain.PullRequest) []domain.PullRequest {
+	seen := map[domain.PullRequestKey]bool{}
+	var unique []domain.PullRequest
+	for _, group := range groups {
+		for _, pullRequest := range group {
+			key := domain.PullRequestKey{Repository: pullRequest.Repository, Number: pullRequest.Number}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			unique = append(unique, pullRequest)
+		}
+	}
+	return unique
+}
+
+func inDeliveryOrder(groups ...[]domain.PullRequest) []domain.PullRequest {
+	size := 0
+	for _, group := range groups {
+		size += len(group)
+	}
+	merged := make([]domain.PullRequest, 0, size)
+	for _, group := range groups {
+		merged = append(merged, group...)
+	}
 	slices.SortFunc(merged, func(left, right domain.PullRequest) int {
 		return cmp.Or(
 			left.UpdatedAt.Compare(right.UpdatedAt),

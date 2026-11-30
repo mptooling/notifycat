@@ -22,6 +22,7 @@ type pullRequestsFixture struct {
 	clock         *fakeClock
 	calls         *callLog
 	logs          *bytes.Buffer
+	params        domain.PullRequestsParams
 	useCase       *application.PullRequests
 }
 
@@ -39,7 +40,7 @@ func newPullRequestsFixture(subscribed ...string) pullRequestsFixture {
 	fixture.subscriptions.seed(subscribed...)
 	logger, logs := captureDebugLogger()
 	fixture.logs = logs
-	fixture.useCase = application.NewPullRequests(domain.PullRequestsParams{
+	fixture.params = domain.PullRequestsParams{
 		Subscriptions: fixture.subscriptions,
 		PullRequests:  fixture.pullRequests,
 		Deliveries:    fixture.deliveries,
@@ -47,8 +48,16 @@ func newPullRequestsFixture(subscribed ...string) pullRequestsFixture {
 		Catalog:       fixture.catalog,
 		Clock:         fixture.clock,
 		Logger:        logger,
-	})
+	}
+	fixture.useCase = application.NewPullRequests(fixture.params)
 	return fixture
+}
+
+func (fixture *pullRequestsFixture) addTarget(target domain.SubscriptionTarget) *fakeTargetFeed {
+	targetFeed := &fakeTargetFeed{target: target, calls: fixture.calls}
+	fixture.params.Targets = append(fixture.params.Targets, targetFeed)
+	fixture.useCase = application.NewPullRequests(fixture.params)
+	return targetFeed
 }
 
 func pullRequestKeys(pullRequests []domain.PullRequest) []domain.PullRequestKey {
@@ -403,4 +412,204 @@ func TestPullRequests_SinceOnPartyRepositories(t *testing.T) {
 	assert.Empty(t, fixture.fetches.records, "a since read is not a fetch")
 	assert.Empty(t, fixture.deliveries.claims)
 	assert.Empty(t, fixture.deliveries.partyClaims)
+}
+
+func TestPullRequests_NextRunsTargetsBetweenSoloAndParty(t *testing.T) {
+	fixture := newPullRequestsFixture("acme/api")
+	fixture.subscriptions.seedOfType(domain.SubscriptionTypeParty, "acme/web")
+	fixture.addTarget(domain.SubscriptionTargetAuthor)
+
+	_, err := fixture.useCase.Next(t.Context(), subscriber)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"claim", "claim author", "claim party", "record fetch"}, fixture.calls.calls)
+}
+
+func TestPullRequests_NextRunsTargetsInTargetOrder(t *testing.T) {
+	fixture := newPullRequestsFixture()
+	fixture.addTarget("team")
+	fixture.addTarget(domain.SubscriptionTargetAuthor)
+
+	_, err := fixture.useCase.Next(t.Context(), subscriber)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"claim author", "claim team", "record fetch"}, fixture.calls.calls)
+}
+
+func TestPullRequests_NextDeliversTargetPullRequests(t *testing.T) {
+	early := now.Add(-2 * time.Hour)
+	late := now.Add(-time.Hour)
+	fixture := newPullRequestsFixture()
+	author := fixture.addTarget(domain.SubscriptionTargetAuthor)
+	author.claimed = []domain.PullRequest{
+		{Repository: "acme/web", Number: 8, UpdatedAt: late},
+		{Repository: "acme/api", Number: 4, UpdatedAt: early},
+	}
+
+	delivered, err := fixture.useCase.Next(t.Context(), subscriber)
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.PullRequestKey{{Repository: "acme/api", Number: 4}, {Repository: "acme/web", Number: 8}}, pullRequestKeys(delivered))
+	require.Len(t, author.claims, 1)
+	assert.Equal(t, tokenID, author.claims[0].TokenID)
+	assert.Equal(t, now, author.claims[0].DeliveredAt)
+	assert.Empty(t, author.claims[0].ExcludedRepositories)
+	assert.Empty(t, fixture.deliveries.claims, "a token with only author subscriptions makes no repository claim")
+	assert.Equal(t, []fetchRecord{{tokenID: tokenID, fetchedAt: now}}, fixture.fetches.records)
+}
+
+func TestPullRequests_NextPassesThePartyRepositoriesAsExcluded(t *testing.T) {
+	testCases := []struct {
+		name         string
+		solo         []string
+		party        []string
+		stored       []string
+		wantExcluded []string
+	}{
+		{name: "direct party", solo: []string{"acme/api"}, party: []string{"acme/web"}, wantExcluded: []string{"acme/web"}},
+		{name: "all of type party", party: []string{"*"}, stored: []string{"acme/api", "acme/web", "acme/lib"}, wantExcluded: []string{"acme/api", "acme/web", "acme/lib"}},
+		{name: "own solo in a party of all", solo: []string{"acme/api"}, party: []string{"*"}, stored: []string{"acme/api", "acme/web"}, wantExcluded: []string{"acme/web"}},
+		{name: "own party in a solo of all", solo: []string{"*"}, party: []string{"acme/web"}, stored: []string{"acme/api", "acme/web"}, wantExcluded: []string{"acme/web"}},
+		{name: "unconfigured party repository", party: []string{"old/gone"}},
+		{name: "only solo", solo: []string{"acme/api", "*"}, stored: []string{"acme/web"}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newPullRequestsFixture(testCase.solo...)
+			fixture.subscriptions.seedOfType(domain.SubscriptionTypeParty, testCase.party...)
+			fixture.pullRequests.repositories = testCase.stored
+			author := fixture.addTarget(domain.SubscriptionTargetAuthor)
+
+			_, err := fixture.useCase.Next(t.Context(), subscriber)
+
+			require.NoError(t, err)
+			require.Len(t, author.claims, 1)
+			assert.ElementsMatch(t, testCase.wantExcluded, author.claims[0].ExcludedRepositories)
+		})
+	}
+}
+
+func TestPullRequests_NextLogsTheAuthorCount(t *testing.T) {
+	testCases := []struct {
+		name          string
+		solo          []domain.PullRequest
+		authors       []domain.PullRequest
+		party         []domain.PullRequest
+		wantLogFields string
+	}{
+		{
+			name:          "every claim delivers",
+			solo:          []domain.PullRequest{{Repository: "acme/api", Number: 1}},
+			authors:       []domain.PullRequest{{Repository: "acme/lib", Number: 2}, {Repository: "acme/lib", Number: 3}},
+			party:         []domain.PullRequest{{Repository: "acme/web", Number: 4}, {Repository: "acme/web", Number: 5}, {Repository: "acme/web", Number: 6}},
+			wantLogFields: "count=6 party=3 author=2\n",
+		},
+		{
+			name:          "only authors deliver",
+			authors:       []domain.PullRequest{{Repository: "acme/lib", Number: 2}, {Repository: "acme/lib", Number: 3}},
+			wantLogFields: "count=2 party=0 author=2\n",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newPullRequestsFixture("acme/api")
+			fixture.subscriptions.seedOfType(domain.SubscriptionTypeParty, "acme/web")
+			fixture.deliveries.claimed = testCase.solo
+			fixture.deliveries.partyResult = domain.PartyClaimResult{Delivered: testCase.party}
+			author := fixture.addTarget(domain.SubscriptionTargetAuthor)
+			author.claimed = testCase.authors
+
+			_, err := fixture.useCase.Next(t.Context(), subscriber)
+
+			require.NoError(t, err)
+			assert.Contains(t, fixture.logs.String(), `level=INFO msg="feed pull requests delivered" user=alice token_id=`+tokenID+" "+testCase.wantLogFields)
+		})
+	}
+}
+
+func TestPullRequests_NextTargetErrorStopsBeforePartyAndFetch(t *testing.T) {
+	errClaim := errors.New("database is locked")
+	fixture := newPullRequestsFixture("acme/api")
+	fixture.subscriptions.seedOfType(domain.SubscriptionTypeParty, "acme/web")
+	author := fixture.addTarget(domain.SubscriptionTargetAuthor)
+	author.claimErr = errClaim
+
+	delivered, err := fixture.useCase.Next(t.Context(), subscriber)
+
+	require.ErrorIs(t, err, errClaim)
+	assert.EqualError(t, err, "claim author pull requests: database is locked")
+	assert.Nil(t, delivered)
+	assert.Equal(t, []string{"claim", "claim author"}, fixture.calls.calls)
+	assert.Empty(t, fixture.fetches.records)
+}
+
+func TestPullRequests_SinceAddsTargetsWithoutDuplicates(t *testing.T) {
+	since := now.Add(-3 * time.Hour)
+	early := now.Add(-2 * time.Hour)
+	late := now.Add(-time.Hour)
+	fixture := newPullRequestsFixture("acme/api")
+	fixture.subscriptions.seedOfType(domain.SubscriptionTypeParty, "acme/web")
+	fixture.pullRequests.changed = []domain.PullRequest{{Repository: "acme/api", Number: 1, UpdatedAt: late}}
+	fixture.pullRequests.received = []domain.PullRequest{{Repository: "acme/web", Number: 2, UpdatedAt: late}}
+	author := fixture.addTarget(domain.SubscriptionTargetAuthor)
+	author.changed = []domain.PullRequest{
+		{Repository: "acme/api", Number: 1, UpdatedAt: late},
+		{Repository: "acme/lib", Number: 1, UpdatedAt: early},
+	}
+
+	changed, err := fixture.useCase.Since(t.Context(), subscriber, since)
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.PullRequestKey{
+		{Repository: "acme/lib", Number: 1},
+		{Repository: "acme/api", Number: 1},
+		{Repository: "acme/web", Number: 2},
+	}, pullRequestKeys(changed))
+}
+
+func TestPullRequests_SinceExcludesPartyRepositoriesFromTargets(t *testing.T) {
+	since := time.Date(2026, 11, 2, 11, 0, 0, 0, time.FixedZone("plus2", 2*60*60))
+	testCases := []struct {
+		name         string
+		solo         []string
+		party        []string
+		stored       []string
+		wantExcluded []string
+	}{
+		{name: "direct party", solo: []string{"acme/api"}, party: []string{"acme/web"}, wantExcluded: []string{"acme/web"}},
+		{name: "all of type party", solo: []string{"acme/api"}, party: []string{"*"}, stored: []string{"acme/api", "acme/web", "acme/lib"}, wantExcluded: []string{"acme/web", "acme/lib"}},
+		{name: "no subscriptions"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newPullRequestsFixture(testCase.solo...)
+			fixture.subscriptions.seedOfType(domain.SubscriptionTypeParty, testCase.party...)
+			fixture.pullRequests.repositories = testCase.stored
+			author := fixture.addTarget(domain.SubscriptionTargetAuthor)
+
+			_, err := fixture.useCase.Since(t.Context(), subscriber, since)
+
+			require.NoError(t, err)
+			require.Len(t, author.sinceQueries, 1)
+			query := author.sinceQueries[0]
+			assert.Equal(t, tokenID, query.TokenID)
+			assert.Equal(t, time.UTC, query.Since.Location())
+			assert.True(t, since.Equal(query.Since))
+			assert.ElementsMatch(t, testCase.wantExcluded, query.ExcludedRepositories)
+			assert.Empty(t, author.claims, "a since read never claims")
+		})
+	}
+}
+
+func TestPullRequests_SinceReturnsTargetError(t *testing.T) {
+	errSince := errors.New("database is locked")
+	fixture := newPullRequestsFixture("acme/api")
+	author := fixture.addTarget(domain.SubscriptionTargetAuthor)
+	author.sinceErr = errSince
+
+	changed, err := fixture.useCase.Since(t.Context(), subscriber, now)
+
+	require.ErrorIs(t, err, errSince)
+	assert.EqualError(t, err, "author pull requests changed since: database is locked")
+	assert.Nil(t, changed)
 }
