@@ -7,6 +7,9 @@ const (
 	AuthorDirectoryNoToken  = "BITBUCKET_TOKEN not set"
 	AuthorDirectoryNoGitHub = "not supported for GitHub yet"
 
+	AuthorDirectoryNoWorkspaces   = "no mapped workspaces"
+	AuthorDirectoryReadableFormat = "%d workspaces readable"
+
 	AuthorReasonUnauthorized  = "unauthorized"
 	AuthorReasonForbidden     = "forbidden"
 	AuthorReasonNotFound      = "not_found"

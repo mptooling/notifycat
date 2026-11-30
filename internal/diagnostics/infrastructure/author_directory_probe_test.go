@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,4 +115,35 @@ func TestSkippedAuthorDirectoryProbe_IsSkip(t *testing.T) {
 	result := probe.Check(context.Background())
 
 	assert.Equal(t, validationdomain.CheckResult{Name: "author directory", Status: validationdomain.StatusSkip, Detail: "BITBUCKET_TOKEN not set"}, result)
+}
+
+func TestBitbucketAuthorDirectoryProbe_ReadsOnlyTheFirstMembersPage(t *testing.T) {
+	var requests atomic.Int32
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"values":[{"user":{"account_id":"557058:abc"}}],"next":"` + serverURL + request.URL.Path + `?page=2"}`))
+	}))
+	t.Cleanup(server.Close)
+	serverURL = server.URL
+	client := bitbucket.NewClient(&http.Client{Timeout: 5 * time.Second}, "token", "", bitbucket.WithBaseURL(server.URL))
+	probe := diagnosticsinfra.NewBitbucketAuthorDirectoryProbe(client, []string{"acme", "beta"})
+
+	result := probe.Check(context.Background())
+
+	assert.Equal(t, validationdomain.StatusOK, result.Status)
+	assert.Equal(t, int32(2), requests.Load(), "one page for each workspace proves access")
+}
+
+func TestBitbucketAuthorDirectoryProbe_NoWorkspacesIsSkip(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	t.Cleanup(server.Close)
+	client := bitbucket.NewClient(&http.Client{Timeout: 5 * time.Second}, "token", "", bitbucket.WithBaseURL(server.URL))
+	probe := diagnosticsinfra.NewBitbucketAuthorDirectoryProbe(client, nil)
+
+	result := probe.Check(context.Background())
+
+	assert.Equal(t, validationdomain.CheckResult{Name: "author directory", Status: validationdomain.StatusSkip, Detail: "no mapped workspaces"}, result)
+	assert.Zero(t, requests.Load())
 }

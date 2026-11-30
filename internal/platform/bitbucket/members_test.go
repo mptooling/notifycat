@@ -317,3 +317,36 @@ func TestListWorkspaceMembers_FollowsANextPageUnderABasePath(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, got.Members, 2)
 }
+
+func TestReadWorkspaceMembersPage_ReadsOneSmallPage(t *testing.T) {
+	var requests atomic.Int32
+	var baseURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		assert.Equal(t, "/workspaces/acme/members", r.URL.Path)
+		assert.Equal(t, "1", r.URL.Query().Get("pagelen"))
+		_, _ = io.WriteString(w, `{"values":[`+memberJSON+`],"next":"`+baseURL+`/workspaces/acme/members?page=2"}`)
+	}))
+	defer server.Close()
+	baseURL = server.URL
+	client := bitbucket.NewClient(server.Client(), "tok", "", bitbucket.WithBaseURL(server.URL))
+
+	err := client.ReadWorkspaceMembersPage(context.Background(), "acme")
+
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), requests.Load(), "the next page is not read")
+}
+
+func TestReadWorkspaceMembersPage_ForbiddenIsAPIError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	client := bitbucket.NewClient(server.Client(), "tok", "", bitbucket.WithBaseURL(server.URL))
+
+	err := client.ReadWorkspaceMembersPage(context.Background(), "acme")
+
+	var apiErr *bitbucket.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusForbidden, apiErr.Status)
+}

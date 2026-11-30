@@ -15,6 +15,8 @@ const (
 	MemberPageLen = 100
 	// MaxMemberPages bounds how many pages ListWorkspaceMembers reads.
 	MaxMemberPages = 50
+	// memberProbePageLen keeps the access check of ReadWorkspaceMembersPage small.
+	memberProbePageLen = 1
 	// memberPageMaxRespMiB allows about 40 KiB for each of the MemberPageLen entries of a page.
 	memberPageMaxRespMiB = 4
 )
@@ -64,6 +66,14 @@ func (c *Client) ListWorkspaceMembers(ctx context.Context, workspace string) (Wo
 		next = nextURL
 	}
 	return result, nil
+}
+
+// ReadWorkspaceMembersPage reads one small members page of the workspace to
+// prove that the token can read the list. It does not follow next.
+func (c *Client) ReadWorkspaceMembersPage(ctx context.Context, workspace string) error {
+	target := fmt.Sprintf("/workspaces/%s/members?pagelen=%d", url.PathEscape(workspace), memberProbePageLen)
+	_, _, err := c.getPaginated(ctx, target, "read-workspace-members-page", memberPageMaxRespMiB<<20)
+	return err
 }
 
 // GetUser reads one user by account_id or by a braced {uuid}.
