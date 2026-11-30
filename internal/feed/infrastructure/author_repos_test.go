@@ -121,6 +121,54 @@ func TestDeliveryRepo_ClaimAuthorsMapsRows(t *testing.T) {
 	assert.Equal(t, "Add feed", claimed[0].Title)
 }
 
+func TestDeliveryRepo_ClaimAuthorsDeliversOncePerToken(t *testing.T) {
+	db := newFeedDB(t)
+	addToken(t, db, "t2")
+	ctx := context.Background()
+	require.NoError(t, infrastructure.NewPullRequestRepo(persistence.NewFeedPullRequests(db)).Upsert(ctx, authoredPullRequest("acme/api", 1, "a1")))
+	repo := infrastructure.NewDeliveryRepo(persistence.NewFeedDeliveries(db), nil)
+	claimFor := func(tokenID string) domain.AuthorClaim {
+		return domain.AuthorClaim{TokenID: tokenID, AuthorIDs: []string{"a1"}, Repositories: []string{"acme/api"}, DeliveredAt: repoBaseTime}
+	}
+
+	first, firstErr := repo.ClaimAuthors(ctx, claimFor("t1"))
+	again, againErr := repo.ClaimAuthors(ctx, claimFor("t1"))
+	otherToken, otherErr := repo.ClaimAuthors(ctx, claimFor("t2"))
+
+	require.NoError(t, firstErr)
+	require.NoError(t, againErr)
+	require.NoError(t, otherErr)
+	assert.Len(t, first, 1)
+	assert.Empty(t, again, "a pull request is delivered to a token once")
+	assert.Len(t, otherToken, 1, "a delivery to one token does not hide the pull request from another")
+}
+
+func TestDeliveryRepo_ClaimAuthorsStoresTheDeliveryTime(t *testing.T) {
+	db := newFeedDB(t)
+	ctx := context.Background()
+	stalePullRequest := authoredPullRequest("acme/api", 1, "a1")
+	stalePullRequest.UpdatedAt = repoBaseTime.Add(-time.Hour)
+	pullRequests := infrastructure.NewPullRequestRepo(persistence.NewFeedPullRequests(db))
+	require.NoError(t, pullRequests.Upsert(ctx, stalePullRequest))
+	deliveredAt := repoBaseTime
+	repo := infrastructure.NewDeliveryRepo(persistence.NewFeedDeliveries(db), nil)
+	_, claimErr := repo.ClaimAuthors(ctx, domain.AuthorClaim{
+		TokenID: "t1", AuthorIDs: []string{"a1"}, Repositories: []string{"acme/api"}, DeliveredAt: deliveredAt,
+	})
+	require.NoError(t, claimErr)
+	sinceQuery := func(since time.Time) domain.AuthorSinceQuery {
+		return domain.AuthorSinceQuery{TokenID: "t1", AuthorIDs: []string{"a1"}, Repositories: []string{"acme/api"}, Since: since}
+	}
+
+	atDelivery, atErr := pullRequests.ChangedSinceByAuthors(ctx, sinceQuery(deliveredAt))
+	afterDelivery, afterErr := pullRequests.ChangedSinceByAuthors(ctx, sinceQuery(deliveredAt.Add(time.Second)))
+
+	require.NoError(t, atErr)
+	require.NoError(t, afterErr)
+	assert.Len(t, atDelivery, 1, "the delivery time is the one the claim gave")
+	assert.Empty(t, afterDelivery, "a stale pull request delivered before Since is not returned")
+}
+
 func TestPullRequestRepo_ChangedSinceByAuthorsMapsRows(t *testing.T) {
 	db := newFeedDB(t)
 	ctx := context.Background()
@@ -145,8 +193,72 @@ func TestPullRequestRepo_ChangedSinceByAuthorsMapsRows(t *testing.T) {
 	assert.Equal(t, "Add feed", changed[0].Title)
 }
 
+func TestPullRequestRepo_ChangedSinceByAuthorsExcludesPullRequestsOlderThanSince(t *testing.T) {
+	db := newFeedDB(t)
+	ctx := context.Background()
+	repo := infrastructure.NewPullRequestRepo(persistence.NewFeedPullRequests(db))
+	recent := authoredPullRequest("acme/api", 1, "a1")
+	stale := authoredPullRequest("acme/api", 2, "a1")
+	stale.UpdatedAt = repoBaseTime.Add(-time.Hour)
+	require.NoError(t, repo.Upsert(ctx, recent))
+	require.NoError(t, repo.Upsert(ctx, stale))
+
+	changed, err := repo.ChangedSinceByAuthors(ctx, domain.AuthorSinceQuery{
+		TokenID: "t1", AuthorIDs: []string{"a1"}, Repositories: []string{"acme/api"}, Since: repoBaseTime.Add(-time.Minute),
+	})
+
+	require.NoError(t, err)
+	require.Len(t, changed, 1)
+	assert.Equal(t, 1, changed[0].Number, "a pull request not updated since Since and not delivered is excluded")
+}
+
+func TestPullRequestRepo_ChangedSinceByAuthorsReturnsOnlyTheTokensOwnDeliveries(t *testing.T) {
+	db := newFeedDB(t)
+	addToken(t, db, "t2")
+	ctx := context.Background()
+	repo := infrastructure.NewPullRequestRepo(persistence.NewFeedPullRequests(db))
+	stale := authoredPullRequest("acme/api", 1, "a1")
+	stale.UpdatedAt = repoBaseTime.Add(-time.Hour)
+	require.NoError(t, repo.Upsert(ctx, stale))
+	deliveries := infrastructure.NewDeliveryRepo(persistence.NewFeedDeliveries(db), nil)
+	_, claimErr := deliveries.ClaimAuthors(ctx, domain.AuthorClaim{
+		TokenID: "t1", AuthorIDs: []string{"a1"}, Repositories: []string{"acme/api"}, DeliveredAt: repoBaseTime,
+	})
+	require.NoError(t, claimErr)
+	sinceQuery := func(tokenID string) domain.AuthorSinceQuery {
+		return domain.AuthorSinceQuery{TokenID: tokenID, AuthorIDs: []string{"a1"}, Repositories: []string{"acme/api"}, Since: repoBaseTime.Add(-time.Minute)}
+	}
+
+	deliveredToken, ownErr := repo.ChangedSinceByAuthors(ctx, sinceQuery("t1"))
+	otherToken, otherErr := repo.ChangedSinceByAuthors(ctx, sinceQuery("t2"))
+
+	require.NoError(t, ownErr)
+	require.NoError(t, otherErr)
+	assert.Len(t, deliveredToken, 1, "a stale pull request delivered to the token is returned")
+	assert.Empty(t, otherToken, "a delivery to another token does not count")
+}
+
 func TestAuthorSourceError_TextHasNoBody(t *testing.T) {
 	err := &domain.AuthorSourceError{Organization: "acme", Reason: domain.AuthorSourceFailureForbidden, Status: 403}
 
 	assert.EqualError(t, err, "feed: author source acme: forbidden (403)")
+}
+
+func TestUnknownAuthorsError_TextHasNoTypedValue(t *testing.T) {
+	err := &domain.UnknownAuthorsError{Authors: []string{"a@b.c", "alice"}}
+
+	assert.NotContains(t, err.Error(), "a@b.c")
+	assert.NotContains(t, err.Error(), "alice")
+	assert.Equal(t, "feed: unknown authors: 2 typed values match nobody", err.Error())
+}
+
+func TestAmbiguousAuthorsError_TextHasNoTypedValueOrCandidate(t *testing.T) {
+	err := &domain.AmbiguousAuthorsError{Matches: []domain.AuthorMatch{
+		{Query: "a@b.c", Candidates: []domain.Author{{ID: "1", Nickname: "ann", Name: "Ann Smith"}, {ID: "2", Nickname: "anna", Name: "Anna Jones"}}},
+	}}
+
+	assert.NotContains(t, err.Error(), "a@b.c")
+	assert.NotContains(t, err.Error(), "Ann Smith")
+	assert.NotContains(t, err.Error(), "anna")
+	assert.Equal(t, "feed: ambiguous authors: 1 typed values match several people", err.Error())
 }
