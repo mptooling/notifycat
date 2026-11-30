@@ -40,6 +40,9 @@ const (
 	secondAlexID     = "557058:cccccccc-cccc-cccc-cccc-cccccccccccc"
 	bobAccountID     = "557058:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
 	outsiderID       = "557058:dddddddd-dddd-dddd-dddd-dddddddddddd"
+	outsiderUUID     = "{dddddddd-dddd-dddd-dddd-dddddddddddd}"
+	unknownStableID  = "557058:ffffffff-ffff-ffff-ffff-ffffffffffff"
+	userNotFound     = "User not found"
 	aliceDisplayName = "Alice Doe"
 )
 
@@ -150,8 +153,8 @@ func (fake *bitbucketMembersFake) serveMembers(t *testing.T, w http.ResponseWrit
 func (fake *bitbucketMembersFake) serveUser(w http.ResponseWriter, request *http.Request) {
 	selectedUser := strings.TrimPrefix(request.URL.Path, bitbucketUsersPath)
 	fake.record(bitbucketUsersPath + selectedUser)
-	if selectedUser != bitbucketOutsider.accountID {
-		writeBitbucketError(w, http.StatusNotFound, "User not found")
+	if selectedUser != bitbucketOutsider.accountID && selectedUser != outsiderUUID {
+		writeBitbucketError(w, http.StatusNotFound, userNotFound)
 		return
 	}
 	writeBitbucketJSON(w, http.StatusOK, bitbucketUser(bitbucketOutsider))
@@ -371,6 +374,22 @@ func TestIntegration_FollowAnOutsideContributorByID(t *testing.T) {
 	assert.Zero(t, app.fake.requestCount(bitbucketFirstPageKey), "a stable ID never loads the member list")
 }
 
+func TestIntegration_FollowAnOutsideContributorByBracedUUID(t *testing.T) {
+	app := newAuthorApp(t)
+	tokenAuth := app.newToken(t, "reviewer")
+
+	status, body := app.subscribe(t, tokenAuth, fmt.Sprintf(`{"authors":[%q]}`, outsiderUUID))
+	require.Equal(t, http.StatusOK, status)
+	app.deliverCreated(t, 7, outsiderID)
+	delivered := app.poll(t, tokenAuth)
+
+	subscribed := decodeAuthorSubscriptions(t, body)
+	require.Len(t, subscribed.Authors, 1)
+	assert.Equal(t, outsiderID, subscribed.Authors[0].AuthorID, "a {uuid} is stored as the account_id")
+	assert.Equal(t, []int{7}, delivered)
+	assert.Equal(t, 1, app.fake.requestCount(bitbucketUsersPath+outsiderUUID))
+}
+
 func TestIntegration_PartyMemberGetsAFollowedAuthorsPROnlyOnTheirTurn(t *testing.T) {
 	app := newAuthorApp(t)
 	followerAuth := app.newToken(t, "follower")
@@ -476,19 +495,28 @@ func TestIntegration_AuthorLogsHaveNoNames(t *testing.T) {
 	debugLogger := slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	app := newAuthorApp(t, fx.Replace(debugLogger))
 	tokenAuth := app.newToken(t, "reviewer")
-	request(t, app.public, http.MethodGet, "/api/v1/authors?q=ali", "", tokenAuth)
-	app.subscribe(t, tokenAuth, `{"authors":["alex"]}`)
-	app.subscribe(t, tokenAuth, `{"authors":["nobody"]}`)
-	app.subscribe(t, tokenAuth, fmt.Sprintf(`{"authors":[%q]}`, outsiderID))
-	app.subscribe(t, tokenAuth, `{"authors":["alice"]}`)
+	listStatus, _ := request(t, app.public, http.MethodGet, "/api/v1/authors?q=ali", "", tokenAuth)
+	ambiguousStatus, _ := app.subscribe(t, tokenAuth, `{"authors":["alex"]}`)
+	unknownStatus, _ := app.subscribe(t, tokenAuth, `{"authors":["nobody"]}`)
+	unknownIDStatus, _ := app.subscribe(t, tokenAuth, fmt.Sprintf(`{"authors":[%q]}`, unknownStableID))
+	outsiderStatus, _ := app.subscribe(t, tokenAuth, fmt.Sprintf(`{"authors":[%q]}`, outsiderID))
+	aliceStatus, _ := app.subscribe(t, tokenAuth, `{"authors":["alice"]}`)
 	app.deliverCreated(t, 7, aliceAccountID)
 	require.Equal(t, []int{7}, app.poll(t, tokenAuth))
 
 	output := logged.String()
 
+	assert.Equal(t, http.StatusOK, listStatus)
+	assert.Equal(t, http.StatusBadRequest, ambiguousStatus)
+	assert.Equal(t, http.StatusBadRequest, unknownStatus)
+	assert.Equal(t, http.StatusBadRequest, unknownIDStatus)
+	assert.Equal(t, http.StatusOK, outsiderStatus)
+	assert.Equal(t, http.StatusOK, aliceStatus)
+	assert.Equal(t, 1, app.fake.requestCount(bitbucketUsersPath+unknownStableID), "the unknown ID got its 404 from the fake")
 	assert.Contains(t, output, "feed author subscriptions added", "the buffer captures the author logs")
 	assert.Contains(t, output, "feed pull requests delivered")
-	for _, secret := range []string{aliceDisplayName, "Alex Roe", "Olivia Out", "alice", "alex", "nobody", "outsider", bitbucketFakeEmail, bitbucketFakeToken} {
-		assert.NotContains(t, output, secret, "a log line never carries a name, a nickname, a typed value, an email or a token")
+	for _, secret := range []string{aliceDisplayName, "Alex Roe", "Olivia Out", "alice", "alex", "nobody", "outsider", userNotFound, bitbucketFakeEmail, bitbucketFakeToken} {
+		assert.NotContains(t, output, secret, "a log line never carries a name, a nickname, a typed value, a response body, an email or a token")
 	}
+	assert.NotRegexp(t, `\bali\b`, output, "the list query never reaches a log")
 }
