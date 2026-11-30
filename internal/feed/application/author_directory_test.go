@@ -1003,3 +1003,15 @@ func TestAuthorDirectory_ADeadlineIsNotLoggedAsAHostFailure(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
 	assert.NotContains(t, fixture.logs.String(), "feed author directory unavailable")
 }
+
+func TestAuthorDirectory_AnEmailFailureStopsTheLaterOrganizationsOfTheRequest(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.emailErr["acme"] = sourceError("acme", domain.AuthorSourceFailureRequestFailed, 500)
+	source.emailMatches[emailKey{organization: "beta", email: aliceEmail}] = []domain.Author{alice}
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	_, err := fixture.directory.Resolve(context.Background(), aliceEmail)
+
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	assert.Equal(t, []emailKey{{organization: "acme", email: aliceEmail}}, source.findByEmailKey, "the first host failure stops the host calls of the request")
+}
