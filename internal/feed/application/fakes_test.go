@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/mptooling/notifycat/internal/feed/domain"
@@ -283,8 +285,9 @@ func (store *fakeFetchStore) Record(_ context.Context, token string, fetchedAt t
 }
 
 type fakeCatalog struct {
-	repositories []string
-	calls        int
+	repositories  []string
+	organizations []string
+	calls         int
 }
 
 func (catalog *fakeCatalog) IsConfigured(repository string) bool {
@@ -294,7 +297,7 @@ func (catalog *fakeCatalog) IsConfigured(repository string) bool {
 func (catalog *fakeCatalog) HasRepositories() bool { return len(catalog.repositories) > 0 }
 
 func (catalog *fakeCatalog) List() domain.ConfiguredRepositories {
-	return domain.ConfiguredRepositories{Repositories: catalog.repositories}
+	return domain.ConfiguredRepositories{Repositories: catalog.repositories, Organizations: catalog.organizations}
 }
 
 func (catalog *fakeCatalog) Configured(repositories []string) []string {
@@ -330,14 +333,23 @@ func (resolver *fakePartySettings) Resolve(_ context.Context, key domain.PullReq
 }
 
 type fakeClock struct {
-	now  time.Time
-	tick time.Duration
+	mutex sync.Mutex
+	now   time.Time
+	tick  time.Duration
 }
 
 func (clock *fakeClock) Now() time.Time {
+	clock.mutex.Lock()
+	defer clock.mutex.Unlock()
 	current := clock.now
 	clock.now = clock.now.Add(clock.tick)
 	return current
+}
+
+func (clock *fakeClock) advance(duration time.Duration) {
+	clock.mutex.Lock()
+	defer clock.mutex.Unlock()
+	clock.now = clock.now.Add(duration)
 }
 
 func captureLogger() (*slog.Logger, *bytes.Buffer) {
@@ -348,4 +360,100 @@ func captureLogger() (*slog.Logger, *bytes.Buffer) {
 func captureDebugLogger() (*slog.Logger, *bytes.Buffer) {
 	buffer := &bytes.Buffer{}
 	return slog.New(slog.NewTextHandler(buffer, &slog.HandlerOptions{Level: slog.LevelDebug})), buffer
+}
+
+type emailKey struct {
+	organization string
+	email        string
+}
+
+type fakeAuthorSource struct {
+	mutex          sync.Mutex
+	members        map[string]domain.OrganizationMembers
+	membersErr     map[string]error
+	users          map[string]domain.Author
+	findByIDErr    error
+	emailMatches   map[emailKey][]domain.Author
+	emailErr       map[string]error
+	memberCalls    map[string]int
+	findByIDCalls  []string
+	findByEmailKey []emailKey
+	// releaseMembers, when set, makes every Members call wait until it is closed.
+	releaseMembers chan struct{}
+}
+
+func newFakeAuthorSource() *fakeAuthorSource {
+	return &fakeAuthorSource{
+		members:      map[string]domain.OrganizationMembers{},
+		membersErr:   map[string]error{},
+		users:        map[string]domain.Author{},
+		emailMatches: map[emailKey][]domain.Author{},
+		emailErr:     map[string]error{},
+		memberCalls:  map[string]int{},
+	}
+}
+
+func (source *fakeAuthorSource) Members(_ context.Context, organization string) (domain.OrganizationMembers, error) {
+	source.mutex.Lock()
+	source.memberCalls[organization]++
+	release := source.releaseMembers
+	source.mutex.Unlock()
+	if release != nil {
+		<-release
+	}
+	source.mutex.Lock()
+	defer source.mutex.Unlock()
+	if err := source.membersErr[organization]; err != nil {
+		return domain.OrganizationMembers{}, err
+	}
+	members, found := source.members[organization]
+	if !found {
+		return domain.OrganizationMembers{}, &domain.AuthorSourceError{Organization: organization, Reason: domain.AuthorSourceFailureNotFound, Status: 404}
+	}
+	return members, nil
+}
+
+func (source *fakeAuthorSource) FindByID(_ context.Context, id string) (domain.Author, bool, error) {
+	source.mutex.Lock()
+	defer source.mutex.Unlock()
+	source.findByIDCalls = append(source.findByIDCalls, id)
+	if source.findByIDErr != nil {
+		return domain.Author{}, false, source.findByIDErr
+	}
+	author, found := source.users[id]
+	return author, found, nil
+}
+
+func (source *fakeAuthorSource) FindByEmail(_ context.Context, organization, email string) ([]domain.Author, error) {
+	source.mutex.Lock()
+	defer source.mutex.Unlock()
+	key := emailKey{organization: organization, email: email}
+	source.findByEmailKey = append(source.findByEmailKey, key)
+	if err := source.emailErr[organization]; err != nil {
+		return nil, err
+	}
+	return source.emailMatches[key], nil
+}
+
+func (*fakeAuthorSource) IDForm(value string) domain.AuthorIDForm {
+	switch {
+	case strings.HasPrefix(value, "557058:"):
+		return domain.AuthorIDFormStable
+	case strings.HasPrefix(value, "{") && strings.HasSuffix(value, "}"):
+		return domain.AuthorIDFormAlias
+	default:
+		return domain.AuthorIDFormNone
+	}
+}
+
+func (source *fakeAuthorSource) setMembersErr(organization string, err error) {
+	source.mutex.Lock()
+	defer source.mutex.Unlock()
+	source.membersErr[organization] = err
+}
+
+func (source *fakeAuthorSource) membersCallsFor(organization string) int {
+	source.mutex.Lock()
+	defer source.mutex.Unlock()
+	return source.memberCalls[organization]
 }

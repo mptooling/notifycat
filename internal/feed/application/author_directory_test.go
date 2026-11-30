@@ -1,0 +1,548 @@
+package application_test
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mptooling/notifycat/internal/feed/application"
+	"github.com/mptooling/notifycat/internal/feed/domain"
+)
+
+const (
+	authorCacheTTL = time.Hour
+	bodyMarker     = "SECRET-BODY"
+	aliceEmail     = "alice@example.com"
+)
+
+var (
+	alice         = domain.Author{ID: "557058:alice", Nickname: "alice", Name: "Alice Jones"}
+	aliceNamesake = domain.Author{ID: "557058:namesake", Nickname: "ajones", Name: "alice"}
+	bob           = domain.Author{ID: "557058:bob", Nickname: "bob", Name: "Bob Stone"}
+	carol         = domain.Author{ID: "557058:carol", Nickname: "carol", Name: "Alina Smith"}
+	alexFirst     = domain.Author{ID: "557058:alex-a", Nickname: "alex", Name: "Alex Adams"}
+	alexSecond    = domain.Author{ID: "557058:alex-b", Nickname: "alex", Name: "Alex Brown"}
+)
+
+type authorDirectoryFixture struct {
+	source    *fakeAuthorSource
+	clock     *fakeClock
+	logs      *bytes.Buffer
+	directory *application.AuthorDirectory
+}
+
+func newAuthorDirectoryFixture(source *fakeAuthorSource, catalog *fakeCatalog) authorDirectoryFixture {
+	logger, logs := captureLogger()
+	clock := &fakeClock{now: now}
+	directory := application.NewAuthorDirectory(domain.AuthorDirectoryParams{
+		Source:   source,
+		Catalog:  catalog,
+		Clock:    clock,
+		Settings: domain.AuthorDirectorySettings{CacheTTL: authorCacheTTL},
+		Logger:   logger,
+	})
+	return authorDirectoryFixture{source: source, clock: clock, logs: logs, directory: directory}
+}
+
+func twoOrganizationsCatalog() *fakeCatalog {
+	return &fakeCatalog{repositories: []string{"acme/api"}, organizations: []string{"beta"}}
+}
+
+func twoOrganizationsSource() *fakeAuthorSource {
+	source := newFakeAuthorSource()
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{bob, alice, aliceNamesake}}
+	source.members["beta"] = domain.OrganizationMembers{Authors: []domain.Author{carol, alice, alexFirst, alexSecond}}
+	return source
+}
+
+func sourceError(organization string, reason domain.AuthorSourceFailure, status int) error {
+	return fmt.Errorf("%s: %w", bodyMarker, &domain.AuthorSourceError{Organization: organization, Reason: reason, Status: status})
+}
+
+func TestAuthorDirectory_ListMergesOrganizationsAndSorts(t *testing.T) {
+	source := newFakeAuthorSource()
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{bob, alexSecond, alice}}
+	source.members["beta"] = domain.OrganizationMembers{Authors: []domain.Author{alexFirst, alice}}
+	catalog := &fakeCatalog{repositories: []string{"acme/api", "ACME/web"}, organizations: []string{"Beta"}}
+	fixture := newAuthorDirectoryFixture(source, catalog)
+
+	authors, err := fixture.directory.List(context.Background(), "")
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.Author{alexFirst, alexSecond, alice, bob}, authors)
+	assert.Equal(t, 1, source.membersCallsFor("acme"))
+	assert.Equal(t, 1, source.membersCallsFor("beta"))
+}
+
+func TestAuthorDirectory_ListFiltersByQuery(t *testing.T) {
+	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+
+	authors, err := fixture.directory.List(context.Background(), "ALI")
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.Author{aliceNamesake, alice, carol}, authors)
+}
+
+func TestAuthorDirectory_ListServesTheCacheWithinTheTTL(t *testing.T) {
+	testCases := []struct {
+		name      string
+		elapsed   time.Duration
+		wantCalls int
+	}{
+		{name: "59 minutes later the entry is fresh", elapsed: 59 * time.Minute, wantCalls: 1},
+		{name: "exactly at the TTL the entry is old", elapsed: authorCacheTTL, wantCalls: 2},
+		{name: "61 minutes later the entry is old", elapsed: 61 * time.Minute, wantCalls: 2},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+			_, err := fixture.directory.List(context.Background(), "")
+			require.NoError(t, err)
+			fixture.clock.advance(testCase.elapsed)
+
+			_, err = fixture.directory.List(context.Background(), "")
+
+			require.NoError(t, err)
+			assert.Equal(t, testCase.wantCalls, fixture.source.membersCallsFor("acme"))
+			assert.Equal(t, testCase.wantCalls, fixture.source.membersCallsFor("beta"))
+		})
+	}
+}
+
+func TestAuthorDirectory_ConcurrentMissesShareOneCall(t *testing.T) {
+	const callers = 16
+	source := newFakeAuthorSource()
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{alice, bob}}
+	source.releaseMembers = make(chan struct{})
+	fixture := newAuthorDirectoryFixture(source, &fakeCatalog{repositories: []string{"acme/api"}})
+	var started, finished sync.WaitGroup
+	started.Add(callers)
+	finished.Add(callers)
+	results := make([][]domain.Author, callers)
+	errs := make([]error, callers)
+	for caller := range callers {
+		go func() {
+			defer finished.Done()
+			started.Done()
+			results[caller], errs[caller] = fixture.directory.List(context.Background(), "")
+		}()
+	}
+	started.Wait()
+	require.Eventually(t, func() bool { return source.membersCallsFor("acme") > 0 }, time.Second, time.Millisecond)
+	// Gives every caller time to reach the directory, so a missing singleflight makes more calls.
+	time.Sleep(50 * time.Millisecond)
+
+	close(source.releaseMembers)
+	finished.Wait()
+
+	assert.Equal(t, 1, source.membersCallsFor("acme"))
+	for caller := range callers {
+		require.NoError(t, errs[caller])
+		assert.Equal(t, []domain.Author{alice, bob}, results[caller])
+	}
+}
+
+func TestAuthorDirectory_ListServesAnOldEntryWhenARefreshFails(t *testing.T) {
+	source := newFakeAuthorSource()
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{alice, bob}}
+	fixture := newAuthorDirectoryFixture(source, &fakeCatalog{repositories: []string{"acme/api"}})
+	_, err := fixture.directory.List(context.Background(), "")
+	require.NoError(t, err)
+	fixture.clock.advance(61 * time.Minute)
+	source.setMembersErr("acme", sourceError("acme", domain.AuthorSourceFailureForbidden, 403))
+
+	authors, err := fixture.directory.List(context.Background(), "")
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.Author{alice, bob}, authors)
+	assert.Equal(t, 2, source.membersCallsFor("acme"), "an old entry is refreshed")
+	logs := fixture.logs.String()
+	assert.Contains(t, logs, "level=WARN msg=\"feed author directory refresh failed\"")
+	assert.Contains(t, logs, "organization=acme")
+	assert.Contains(t, logs, "reason=forbidden")
+	assert.Contains(t, logs, "status=403")
+	assert.NotContains(t, logs, bodyMarker)
+	assert.NotContains(t, logs, "feed author directory unavailable")
+}
+
+func TestAuthorDirectory_ListWithOneFailedOrganizationReturnsTheOthers(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.membersErr["beta"] = sourceError("beta", domain.AuthorSourceFailureForbidden, 403)
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	authors, err := fixture.directory.List(context.Background(), "")
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.Author{aliceNamesake, alice, bob}, authors)
+	logs := fixture.logs.String()
+	assert.Equal(t, 1, strings.Count(logs, "level=WARN"))
+	assert.Contains(t, logs, "msg=\"feed author directory unavailable\" organization=beta reason=forbidden status=403")
+	assert.NotContains(t, logs, bodyMarker)
+}
+
+func TestAuthorDirectory_ListWhenEveryOrganizationFails(t *testing.T) {
+	source := newFakeAuthorSource()
+	source.membersErr["acme"] = sourceError("acme", domain.AuthorSourceFailureUnauthorized, 401)
+	source.membersErr["beta"] = sourceError("beta", domain.AuthorSourceFailureForbidden, 403)
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	authors, err := fixture.directory.List(context.Background(), "")
+
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	assert.Empty(t, authors)
+	assert.NotContains(t, err.Error(), bodyMarker)
+}
+
+func TestAuthorDirectory_WithoutOrganizations(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.users[alice.ID] = alice
+	fixture := newAuthorDirectoryFixture(source, &fakeCatalog{})
+
+	authors, listErr := fixture.directory.List(context.Background(), "")
+	lookup, resolveErr := fixture.directory.Resolve(context.Background(), alice.ID)
+
+	require.NoError(t, listErr)
+	require.NoError(t, resolveErr)
+	assert.Empty(t, authors)
+	assert.Empty(t, lookup.Matches, "no organization means every author is unknown")
+	assert.Empty(t, source.memberCalls)
+	assert.Empty(t, source.findByIDCalls)
+}
+
+func TestAuthorDirectory_ResolveNickname(t *testing.T) {
+	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), "  alice ")
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.AuthorLookup{Value: "alice", Matches: []domain.Author{alice}, Verified: true}, lookup,
+		"a nickname wins over a display name, and one person in two organizations is one match")
+}
+
+func TestAuthorDirectory_ResolveDisplayNameWhenNoNicknameMatches(t *testing.T) {
+	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), "Alina Smith")
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.AuthorLookup{Value: "Alina Smith", Matches: []domain.Author{carol}, Verified: true}, lookup)
+}
+
+func TestAuthorDirectory_ResolveIsCaseInsensitive(t *testing.T) {
+	testCases := []struct {
+		name  string
+		value string
+		want  domain.Author
+	}{
+		{name: "nickname", value: "CAROL", want: carol},
+		{name: "display name", value: "bob STONE", want: bob},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+
+			lookup, err := fixture.directory.Resolve(context.Background(), testCase.value)
+
+			require.NoError(t, err)
+			assert.Equal(t, []domain.Author{testCase.want}, lookup.Matches)
+		})
+	}
+}
+
+func TestAuthorDirectory_ResolveEmptyValueIsUnknown(t *testing.T) {
+	nameless := domain.Author{ID: "557058:nameless", Nickname: "", Name: ""}
+	source := twoOrganizationsSource()
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{nameless, bob}}
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), "   ")
+
+	require.NoError(t, err)
+	assert.Empty(t, lookup.Matches, "an empty value never matches a member with an empty nickname or name")
+}
+
+func TestAuthorDirectory_ResolveAmbiguousNickname(t *testing.T) {
+	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), "alex")
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []domain.Author{alexFirst, alexSecond}, lookup.Matches)
+}
+
+func TestAuthorDirectory_ResolveUnknownWhenEveryListIsComplete(t *testing.T) {
+	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), "zed")
+
+	require.NoError(t, err)
+	assert.Empty(t, lookup.Matches)
+}
+
+func TestAuthorDirectory_ResolveNotFoundWithAFailedOrganizationIsUnavailable(t *testing.T) {
+	testCases := []struct {
+		name        string
+		value       string
+		wantErr     error
+		wantMatches []domain.Author
+	}{
+		{name: "nobody matches", value: "zed", wantErr: domain.ErrAuthorDirectoryUnavailable},
+		{name: "a member of the read organization matches", value: "bob", wantMatches: []domain.Author{bob}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := twoOrganizationsSource()
+			source.membersErr["beta"] = sourceError("beta", domain.AuthorSourceFailureRequestFailed, 0)
+			fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+			lookup, err := fixture.directory.Resolve(context.Background(), testCase.value)
+
+			assert.ErrorIs(t, err, testCase.wantErr)
+			assert.Equal(t, testCase.wantMatches, lookup.Matches)
+		})
+	}
+}
+
+func TestAuthorDirectory_ResolveNotFoundInATruncatedListIsUnavailable(t *testing.T) {
+	testCases := []struct {
+		name        string
+		value       string
+		wantErr     error
+		wantMatches []domain.Author
+	}{
+		{name: "nobody matches", value: "zed", wantErr: domain.ErrAuthorDirectoryUnavailable},
+		{name: "a member in the truncated list matches", value: "bob", wantMatches: []domain.Author{bob}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := twoOrganizationsSource()
+			source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{bob}, Truncated: true}
+			fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+			lookup, err := fixture.directory.Resolve(context.Background(), testCase.value)
+
+			assert.ErrorIs(t, err, testCase.wantErr)
+			assert.Equal(t, testCase.wantMatches, lookup.Matches)
+		})
+	}
+}
+
+func TestAuthorDirectory_ResolveStableIDInTheListNeedsNoLookup(t *testing.T) {
+	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), carol.ID)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.AuthorLookup{Value: carol.ID, Matches: []domain.Author{carol}, Verified: true}, lookup)
+	assert.Empty(t, fixture.source.findByIDCalls)
+}
+
+func TestAuthorDirectory_ResolveStableIDOutsideTheWorkspaceIsVerifiedByLookup(t *testing.T) {
+	outsider := domain.Author{ID: "557058:outsider", Nickname: "outsider", Name: "Out Sider"}
+	source := twoOrganizationsSource()
+	source.users[outsider.ID] = outsider
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), outsider.ID)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.AuthorLookup{Value: outsider.ID, Matches: []domain.Author{outsider}, Verified: true}, lookup)
+	assert.Equal(t, []string{outsider.ID}, source.findByIDCalls)
+}
+
+func TestAuthorDirectory_ResolveStableIDThatTheHostDoesNotKnowIsUnknown(t *testing.T) {
+	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), "557058:nobody")
+
+	require.NoError(t, err)
+	assert.Empty(t, lookup.Matches)
+}
+
+func TestAuthorDirectory_ResolveStableIDWhenTheHostFailsIsUnverified(t *testing.T) {
+	const unknownID = "557058:unchecked"
+	source := twoOrganizationsSource()
+	source.findByIDErr = sourceError("", domain.AuthorSourceFailureRequestFailed, 0)
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), unknownID)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.AuthorLookup{Value: unknownID, Matches: []domain.Author{{ID: unknownID}}, Verified: false}, lookup)
+	logs := fixture.logs.String()
+	assert.Contains(t, logs, "level=INFO msg=\"feed author not verified\" author_id="+unknownID)
+	assert.Contains(t, logs, "reason=request_failed")
+	assert.NotContains(t, logs, bodyMarker)
+}
+
+func TestAuthorDirectory_ResolveAliasStoresTheAccountID(t *testing.T) {
+	const alias = "{0b5d6a3e-0000-4000-8000-000000000001}"
+	canonical := domain.Author{ID: "557058:0b5d6a3e-0000-4000-8000-000000000001", Nickname: "dora", Name: "Dora Lee"}
+	source := twoOrganizationsSource()
+	source.users[alias] = canonical
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), alias)
+
+	require.NoError(t, err)
+	require.Len(t, lookup.Matches, 1)
+	assert.Equal(t, canonical.ID, lookup.Matches[0].ID, "a {uuid} is never stored as the author ID")
+	assert.True(t, lookup.Verified)
+	assert.Equal(t, []string{alias}, source.findByIDCalls)
+}
+
+func TestAuthorDirectory_ResolveAliasThatTheHostDoesNotKnowIsUnknown(t *testing.T) {
+	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), "{0b5d6a3e-0000-4000-8000-000000000002}")
+
+	require.NoError(t, err)
+	assert.Empty(t, lookup.Matches)
+}
+
+func TestAuthorDirectory_ResolveAliasWhenTheHostFailsIsUnavailable(t *testing.T) {
+	const alias = "{0b5d6a3e-0000-4000-8000-000000000003}"
+	source := twoOrganizationsSource()
+	source.findByIDErr = sourceError("", domain.AuthorSourceFailureUnauthorized, 401)
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), alias)
+
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	assert.Empty(t, lookup.Matches)
+	logs := fixture.logs.String()
+	assert.Contains(t, logs, "level=WARN msg=\"feed author directory unavailable\"")
+	assert.Contains(t, logs, "reason=unauthorized status=401")
+	assert.NotContains(t, logs, alias)
+	assert.NotContains(t, logs, bodyMarker)
+}
+
+func TestAuthorDirectory_ResolveEmail(t *testing.T) {
+	testCases := []struct {
+		name        string
+		acmeMatches []domain.Author
+		betaMatches []domain.Author
+		betaErr     error
+		wantErr     error
+		wantMatches []domain.Author
+	}{
+		{
+			name:        "one person in two organizations is found",
+			acmeMatches: []domain.Author{alice},
+			betaMatches: []domain.Author{alice},
+			wantMatches: []domain.Author{alice},
+		},
+		{
+			name:        "two people are ambiguous",
+			acmeMatches: []domain.Author{alice},
+			betaMatches: []domain.Author{carol},
+			wantMatches: []domain.Author{alice, carol},
+		},
+		{
+			name:        "a failed organization does not hide a match",
+			acmeMatches: []domain.Author{alice},
+			betaErr:     sourceError("beta", domain.AuthorSourceFailureRequestFailed, 0),
+			wantMatches: []domain.Author{alice},
+		},
+		{
+			name:    "a failed organization without a match is unavailable",
+			betaErr: sourceError("beta", domain.AuthorSourceFailureRequestFailed, 0),
+			wantErr: domain.ErrAuthorDirectoryUnavailable,
+		},
+		{
+			name:    "nobody in any organization is unknown",
+			wantErr: nil,
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := twoOrganizationsSource()
+			source.emailMatches[emailKey{organization: "acme", email: aliceEmail}] = testCase.acmeMatches
+			source.emailMatches[emailKey{organization: "beta", email: aliceEmail}] = testCase.betaMatches
+			source.emailMatches[emailKey{organization: "acme", email: "other@example.com"}] = []domain.Author{bob}
+			if testCase.betaErr != nil {
+				source.emailErr["beta"] = testCase.betaErr
+			}
+			fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+			lookup, err := fixture.directory.Resolve(context.Background(), aliceEmail)
+
+			assert.ErrorIs(t, err, testCase.wantErr)
+			assert.ElementsMatch(t, testCase.wantMatches, lookup.Matches)
+			assert.Empty(t, source.memberCalls, "an email is never matched against the member list")
+		})
+	}
+}
+
+func TestAuthorDirectory_ResolveEmailForbiddenIsUnknown(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.emailErr["acme"] = sourceError("acme", domain.AuthorSourceFailureForbidden, 403)
+	source.emailErr["beta"] = sourceError("beta", domain.AuthorSourceFailureForbidden, 403)
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	lookup, err := fixture.directory.Resolve(context.Background(), aliceEmail)
+
+	require.NoError(t, err)
+	assert.Empty(t, lookup.Matches)
+	assert.ElementsMatch(t, []emailKey{{organization: "acme", email: aliceEmail}, {organization: "beta", email: aliceEmail}}, source.findByEmailKey)
+}
+
+func TestAuthorDirectory_CachedNeverCallsTheSource(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.users[alice.ID] = alice
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	cached := fixture.directory.Cached([]string{alice.ID, bob.ID})
+
+	assert.Empty(t, cached)
+	assert.NotNil(t, cached)
+	assert.Empty(t, source.memberCalls)
+	assert.Empty(t, source.findByIDCalls)
+}
+
+func TestAuthorDirectory_CachedReadsOldEntries(t *testing.T) {
+	source := twoOrganizationsSource()
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+	_, err := fixture.directory.List(context.Background(), "")
+	require.NoError(t, err)
+	fixture.clock.advance(2 * authorCacheTTL)
+
+	cached := fixture.directory.Cached([]string{alice.ID, carol.ID, "557058:unknown"})
+
+	assert.Equal(t, map[string]domain.Author{alice.ID: alice, carol.ID: carol}, cached)
+	assert.Equal(t, 1, source.membersCallsFor("acme"))
+	assert.Equal(t, 1, source.membersCallsFor("beta"))
+}
+
+func TestAuthorDirectory_LogsNoNames(t *testing.T) {
+	const alias = "{0b5d6a3e-0000-4000-8000-000000000004}"
+	source := twoOrganizationsSource()
+	source.membersErr["beta"] = sourceError("beta", domain.AuthorSourceFailureForbidden, 403)
+	source.emailErr["acme"] = sourceError("acme", domain.AuthorSourceFailureRequestFailed, 0)
+	source.findByIDErr = sourceError("", domain.AuthorSourceFailureRequestFailed, 0)
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+	ctx := context.Background()
+	_, _ = fixture.directory.List(ctx, "alice")
+	fixture.clock.advance(2 * authorCacheTTL)
+	source.setMembersErr("acme", sourceError("acme", domain.AuthorSourceFailureForbidden, 403))
+	typedValues := []string{"alice", "Alice Jones", "Bob Stone", "zed", aliceEmail, alias, "557058:unchecked"}
+
+	for _, value := range typedValues {
+		_, _ = fixture.directory.Resolve(ctx, value)
+	}
+
+	logs := fixture.logs.String()
+	require.Contains(t, logs, "feed author directory refresh failed")
+	require.Contains(t, logs, "feed author directory unavailable")
+	require.Contains(t, logs, "feed author not verified")
+	for _, secret := range []string{alice.Nickname, alice.Name, bob.Nickname, bob.Name, "zed", aliceEmail, "example.com", alias, bodyMarker} {
+		assert.NotContains(t, logs, secret)
+	}
+}
