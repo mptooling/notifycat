@@ -36,7 +36,6 @@ type fakeSubscriptions struct {
 	removeAuthorCalls int
 	gotAuthorID       int64
 
-	addDeadline    time.Time
 	addHasDeadline bool
 }
 
@@ -48,7 +47,7 @@ func (fake *fakeSubscriptions) List(_ context.Context, subscriber domain.Subscri
 
 func (fake *fakeSubscriptions) Add(ctx context.Context, subscriber domain.Subscriber, request domain.SubscriptionRequest) (domain.SubscriptionList, error) {
 	fake.addCalls++
-	fake.addDeadline, fake.addHasDeadline = ctx.Deadline()
+	_, fake.addHasDeadline = ctx.Deadline()
 	fake.gotSubscriber = subscriber
 	fake.gotRequest = request
 	return domain.SubscriptionList{Repositories: fake.subscriptions, Authors: fake.authorSubscriptions}, fake.err
