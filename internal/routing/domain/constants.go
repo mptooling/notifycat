@@ -27,6 +27,16 @@ const (
 	// PartyDeadlineRangeText spells the bounds in the format the parser accepts.
 	PartyDeadlineRangeText = "15m to 24h"
 
-	// PartyDeadlinePattern allows hours and minutes only, like 15m, 2h or 1h30m.
-	PartyDeadlinePattern = "^(?:[0-9]+h)?(?:[0-9]+m)?$"
+	// HoursAndMinutesPattern allows hours and minutes only, like 15m, 2h or 1h30m.
+	HoursAndMinutesPattern = "^(?:[0-9]+h)?(?:[0-9]+m)?$"
+)
+
+// Author cache TTL default and allowed range, written in hours and minutes.
+const (
+	DefaultAuthorCacheTTL = time.Hour
+	MinAuthorCacheTTL     = time.Minute
+	MaxAuthorCacheTTL     = 24 * time.Hour
+
+	// AuthorCacheTTLRangeText spells the bounds in the format the parser accepts.
+	AuthorCacheTTLRangeText = "1m to 24h"
 )

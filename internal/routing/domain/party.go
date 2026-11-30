@@ -7,21 +7,38 @@ import (
 	"time"
 )
 
-var partyDeadlineRegexp = regexp.MustCompile(PartyDeadlinePattern)
+var hoursAndMinutesRegexp = regexp.MustCompile(HoursAndMinutesPattern)
 
 // ParsePartyDeadline parses a party deadline written in hours and minutes.
 func ParsePartyDeadline(value string) (time.Duration, error) {
-	if value == "" || !partyDeadlineRegexp.MatchString(value) {
+	deadline, ok := parseHoursAndMinutes(value)
+	if !ok {
 		return 0, fmt.Errorf("party deadline %q: use hours and minutes, like 15m, 2h or 1h30m", value)
-	}
-	deadline, err := time.ParseDuration(value)
-	if err != nil {
-		return 0, fmt.Errorf("party deadline %q: use hours and minutes, like 15m, 2h or 1h30m: %w", value, err)
 	}
 	if deadline < MinPartyDeadline || deadline > MaxPartyDeadline {
 		return 0, fmt.Errorf("party deadline %q: must be from %s", value, PartyDeadlineRangeText)
 	}
 	return deadline, nil
+}
+
+// ParseAuthorCacheTTL parses the author cache lifetime written in hours and minutes.
+func ParseAuthorCacheTTL(value string) (time.Duration, error) {
+	ttl, ok := parseHoursAndMinutes(value)
+	if !ok {
+		return 0, fmt.Errorf("author cache ttl %q: use hours and minutes, like 1m, 2h or 1h30m", value)
+	}
+	if ttl < MinAuthorCacheTTL || ttl > MaxAuthorCacheTTL {
+		return 0, fmt.Errorf("author cache ttl %q: must be from %s", value, AuthorCacheTTLRangeText)
+	}
+	return ttl, nil
+}
+
+func parseHoursAndMinutes(value string) (time.Duration, bool) {
+	if value == "" || !hoursAndMinutesRegexp.MatchString(value) {
+		return 0, false
+	}
+	duration, err := time.ParseDuration(value)
+	return duration, err == nil
 }
 
 // ParsePartyReviewers parses a party cap written as a whole number.

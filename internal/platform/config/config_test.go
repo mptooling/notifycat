@@ -536,3 +536,25 @@ func TestLoad_AgentAPI_PartyDeadlineOutOfRange(t *testing.T) {
 	assert.ErrorContains(t, err, "agent_api.party_deadline")
 	assert.ErrorContains(t, err, "must be from 15m to 24h")
 }
+
+func TestLoad_AuthorCacheTTLDefaultsToOneHour(t *testing.T) {
+	cfg, err := loadConfigured(t, minimalConfig)
+
+	require.NoError(t, err)
+	assert.Equal(t, time.Hour, cfg.AuthorCacheTTL)
+}
+
+func TestLoad_AuthorCacheTTLFromFile(t *testing.T) {
+	cfg, err := loadConfigured(t, minimalConfig+"agent_api:\n  author_cache_ttl: 15m\n")
+
+	require.NoError(t, err)
+	assert.Equal(t, 15*time.Minute, cfg.AuthorCacheTTL)
+}
+
+func TestLoad_AuthorCacheTTLOutOfRangeFailsStartup(t *testing.T) {
+	_, err := loadConfigured(t, minimalConfig+"agent_api:\n  author_cache_ttl: 25h\n")
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "agent_api.author_cache_ttl")
+	assert.ErrorContains(t, err, "must be from 1m to 24h")
+}

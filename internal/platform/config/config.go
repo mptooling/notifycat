@@ -85,6 +85,8 @@ type Config struct {
 
 	PartyReviewers int
 	PartyDeadline  time.Duration
+
+	AuthorCacheTTL time.Duration
 }
 
 // Reactions configures Slack reaction emoji names per PR lifecycle event.
@@ -135,6 +137,8 @@ type fileSchema struct {
 		Enabled        *bool  `yaml:"enabled"`
 		PartyReviewers string `yaml:"party_reviewers"`
 		PartyDeadline  string `yaml:"party_deadline"`
+
+		AuthorCacheTTL string `yaml:"author_cache_ttl"`
 	} `yaml:"agent_api"`
 	Database struct {
 		URL string `yaml:"url"`
@@ -190,6 +194,7 @@ func defaults() Config {
 		DependabotFormat: true,
 		PartyReviewers:   routingdomain.DefaultPartyReviewers,
 		PartyDeadline:    routingdomain.DefaultPartyDeadline,
+		AuthorCacheTTL:   routingdomain.DefaultAuthorCacheTTL,
 		Reactions: Reactions{
 			Enabled:       true,
 			NewPR:         "eyes",
@@ -274,6 +279,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if err := applyPartySettings(&cfg, fs); err != nil {
+		return Config{}, err
+	}
+	if err := applyAuthorCacheTTL(&cfg, fs); err != nil {
 		return Config{}, err
 	}
 	if cfg.MessageTTLDays <= 0 {
@@ -372,6 +380,18 @@ func applyPartySettings(cfg *Config, fs fileSchema) error {
 		}
 		cfg.PartyDeadline = deadline
 	}
+	return nil
+}
+
+func applyAuthorCacheTTL(cfg *Config, fs fileSchema) error {
+	if fs.AgentAPI.AuthorCacheTTL == "" {
+		return nil
+	}
+	ttl, err := routingdomain.ParseAuthorCacheTTL(fs.AgentAPI.AuthorCacheTTL)
+	if err != nil {
+		return fmt.Errorf("config: agent_api.author_cache_ttl: %w", err)
+	}
+	cfg.AuthorCacheTTL = ttl
 	return nil
 }
 

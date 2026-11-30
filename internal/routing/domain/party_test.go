@@ -74,6 +74,69 @@ func TestPartyDeadlineRangeText_MatchesTheBounds(t *testing.T) {
 	assert.Equal(t, MaxPartyDeadline, highest)
 }
 
+func TestParseAuthorCacheTTL(t *testing.T) {
+	testCases := []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{name: "minimum", value: "1m", want: time.Minute},
+		{name: "minutes", value: "30m", want: 30 * time.Minute},
+		{name: "default", value: "1h", want: time.Hour},
+		{name: "hours and minutes", value: "1h30m", want: 90 * time.Minute},
+		{name: "maximum", value: "24h", want: 24 * time.Hour},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, err := ParseAuthorCacheTTL(testCase.value)
+
+			require.NoError(t, err)
+			assert.Equal(t, testCase.want, got)
+		})
+	}
+}
+
+func TestParseAuthorCacheTTL_Rejects(t *testing.T) {
+	const formatRule = "use hours and minutes, like 1m, 2h or 1h30m"
+	const rangeRule = "must be from " + AuthorCacheTTLRangeText
+	testCases := []struct {
+		name     string
+		value    string
+		wantRule string
+	}{
+		{name: "empty", value: "", wantRule: formatRule},
+		{name: "fifty-nine seconds", value: "59s", wantRule: formatRule},
+		{name: "thirty seconds", value: "30s", wantRule: formatRule},
+		{name: "zero minutes", value: "0m", wantRule: rangeRule},
+		{name: "above maximum", value: "25h", wantRule: rangeRule},
+		{name: "above maximum by a minute", value: "24h1m", wantRule: rangeRule},
+		{name: "fraction", value: "1.5h", wantRule: formatRule},
+		{name: "days", value: "1d", wantRule: formatRule},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := ParseAuthorCacheTTL(testCase.value)
+
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "author cache ttl "+strconv.Quote(testCase.value))
+			assert.ErrorContains(t, err, testCase.wantRule)
+		})
+	}
+}
+
+func TestAuthorCacheTTLRangeText_MatchesTheBounds(t *testing.T) {
+	lowestText, highestText, found := strings.Cut(AuthorCacheTTLRangeText, " to ")
+	require.True(t, found)
+
+	lowest, lowestErr := ParseAuthorCacheTTL(lowestText)
+	highest, highestErr := ParseAuthorCacheTTL(highestText)
+
+	require.NoError(t, lowestErr)
+	require.NoError(t, highestErr)
+	assert.Equal(t, MinAuthorCacheTTL, lowest)
+	assert.Equal(t, MaxAuthorCacheTTL, highest)
+}
+
 func TestParsePartyReviewers(t *testing.T) {
 	testCases := []struct {
 		name  string
