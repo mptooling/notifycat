@@ -53,44 +53,72 @@ func (subscriptions *Subscriptions) List(ctx context.Context, subscriber domain.
 
 // Add implements domain.Subscriptions.
 func (subscriptions *Subscriptions) Add(ctx context.Context, subscriber domain.Subscriber, request domain.SubscriptionRequest) (domain.SubscriptionList, error) {
+	plan, err := subscriptions.planAdd(ctx, subscriber, request)
+	if err != nil {
+		return domain.SubscriptionList{}, err
+	}
+	if err := subscriptions.addRepositories(ctx, subscriber, plan.repositories, plan.subscriptionType); err != nil {
+		return domain.SubscriptionList{}, err
+	}
+	if err := subscriptions.addAuthors(ctx, subscriber, plan.authorIDs); err != nil {
+		return domain.SubscriptionList{}, err
+	}
+	subscriptions.logNotVerified(ctx, subscriber, plan.notVerifiedIDs)
+	return subscriptions.List(ctx, subscriber)
+}
+
+type addPlan struct {
+	subscriptionType domain.SubscriptionType
+	repositories     []string
+	authorIDs        []string
+	notVerifiedIDs   []string
+}
+
+func (subscriptions *Subscriptions) planAdd(ctx context.Context, subscriber domain.Subscriber, request domain.SubscriptionRequest) (addPlan, error) {
+	subscriptionType, err := requestedType(request)
+	if err != nil {
+		return addPlan{}, err
+	}
+	requestedRepositories := normalizeRepositories(request.Repositories)
+	typedAuthors := normalizeAuthors(request.Authors)
+	if len(requestedRepositories) == 0 && len(typedAuthors) == 0 {
+		return addPlan{}, domain.ErrNoRepositories
+	}
+	if len(typedAuthors) > domain.MaxAuthorsPerRequest {
+		return addPlan{}, domain.ErrTooManyAuthorSubscriptions
+	}
+	if unknown := subscriptions.unknownRepositories(requestedRepositories); len(unknown) > 0 {
+		return addPlan{}, &domain.UnknownRepositoriesError{Repositories: unknown}
+	}
+	resolved, err := subscriptions.resolveAuthors(ctx, typedAuthors)
+	if err != nil {
+		return addPlan{}, err
+	}
+	newRepositories, err := subscriptions.repositoriesToAdd(ctx, subscriber, requestedRepositories)
+	if err != nil {
+		return addPlan{}, err
+	}
+	newAuthorIDs, err := subscriptions.authorsToAdd(ctx, subscriber, resolved.authorIDs)
+	if err != nil {
+		return addPlan{}, err
+	}
+	return addPlan{
+		subscriptionType: subscriptionType,
+		repositories:     newRepositories,
+		authorIDs:        newAuthorIDs,
+		notVerifiedIDs:   resolved.notVerifiedIDs,
+	}, nil
+}
+
+func requestedType(request domain.SubscriptionRequest) (domain.SubscriptionType, error) {
 	subscriptionType := request.Type
 	if subscriptionType == "" {
 		subscriptionType = domain.SubscriptionTypeSolo
 	}
 	if !subscriptionType.Valid() {
-		return domain.SubscriptionList{}, domain.ErrInvalidType
+		return "", domain.ErrInvalidType
 	}
-	requestedRepositories := normalizeRepositories(request.Repositories)
-	typedAuthors := normalizeAuthors(request.Authors)
-	if len(requestedRepositories) == 0 && len(typedAuthors) == 0 {
-		return domain.SubscriptionList{}, domain.ErrNoRepositories
-	}
-	if len(typedAuthors) > domain.MaxAuthorsPerRequest {
-		return domain.SubscriptionList{}, domain.ErrTooManyAuthorSubscriptions
-	}
-	if unknown := subscriptions.unknownRepositories(requestedRepositories); len(unknown) > 0 {
-		return domain.SubscriptionList{}, &domain.UnknownRepositoriesError{Repositories: unknown}
-	}
-	resolved, err := subscriptions.resolveAuthors(ctx, typedAuthors)
-	if err != nil {
-		return domain.SubscriptionList{}, err
-	}
-	newRepositories, err := subscriptions.repositoriesToAdd(ctx, subscriber, requestedRepositories)
-	if err != nil {
-		return domain.SubscriptionList{}, err
-	}
-	newAuthorIDs, err := subscriptions.authorsToAdd(ctx, subscriber, resolved.authorIDs)
-	if err != nil {
-		return domain.SubscriptionList{}, err
-	}
-	if err := subscriptions.addRepositories(ctx, subscriber, newRepositories, subscriptionType); err != nil {
-		return domain.SubscriptionList{}, err
-	}
-	if err := subscriptions.addAuthors(ctx, subscriber, newAuthorIDs); err != nil {
-		return domain.SubscriptionList{}, err
-	}
-	subscriptions.logNotVerified(ctx, subscriber, resolved.notVerifiedIDs)
-	return subscriptions.List(ctx, subscriber)
+	return subscriptionType, nil
 }
 
 type resolvedAuthors struct {
