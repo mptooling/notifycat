@@ -3,11 +3,14 @@ package runtime
 import (
 	"context"
 	"log/slog"
+	"net/http"
 
 	feeddomain "github.com/mptooling/notifycat/internal/feed/domain"
+	feedinfra "github.com/mptooling/notifycat/internal/feed/infrastructure"
 	"github.com/mptooling/notifycat/internal/kernel"
 	notificationapp "github.com/mptooling/notifycat/internal/notification/application"
 	notificationdomain "github.com/mptooling/notifycat/internal/notification/domain"
+	"github.com/mptooling/notifycat/internal/platform/bitbucket"
 	"github.com/mptooling/notifycat/internal/platform/config"
 	routingapp "github.com/mptooling/notifycat/internal/routing/application"
 	routingdomain "github.com/mptooling/notifycat/internal/routing/domain"
@@ -86,4 +89,21 @@ func provideEntryLister(provider *routingapp.Provider) routingdomain.EntryLister
 
 func providePartyRules(provider *routingapp.Provider) routingdomain.PartyRules {
 	return provider
+}
+
+// provideAuthorSource picks the author source of the configured git provider.
+// Bitbucket without a token gets a source that reports no_token.
+func provideAuthorSource(httpClient *http.Client, cfg config.Config) feeddomain.AuthorSource {
+	if cfg.GitProvider != kernel.ProviderBitbucket {
+		return feedinfra.NewGitHubAuthorSource()
+	}
+	if cfg.BitbucketToken.Reveal() == "" {
+		return feedinfra.NewBitbucketAuthorSource(nil)
+	}
+	client := bitbucket.NewClient(httpClient, cfg.BitbucketToken.Reveal(), cfg.BitbucketAuthEmail, bitbucket.WithBaseURL(cfg.BitbucketBaseURL))
+	return feedinfra.NewBitbucketAuthorSource(client)
+}
+
+func provideAuthorDirectorySettings(cfg config.Config) feeddomain.AuthorDirectorySettings {
+	return feeddomain.AuthorDirectorySettings{CacheTTL: cfg.AuthorCacheTTL}
 }

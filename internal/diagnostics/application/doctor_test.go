@@ -238,7 +238,7 @@ func TestCheckMappings_PathRoutingInertWithoutToken(t *testing.T) {
 }
 
 func TestDoctorRun_AlwaysReturnsConfigDatabaseMappings(t *testing.T) {
-	doctor := application.NewDoctor(validSnapshot(), nil)
+	doctor := application.NewDoctor(validSnapshot(), nil, nil)
 
 	sections := doctor.Run(context.Background(), "")
 
@@ -257,7 +257,7 @@ func TestDoctorRun_TargetRepositoryDelegatesToValidator(t *testing.T) {
 			},
 		},
 	}
-	doctor := application.NewDoctor(validSnapshot(), validator)
+	doctor := application.NewDoctor(validSnapshot(), validator, nil)
 
 	sections := doctor.Run(context.Background(), "octo/widget")
 
@@ -268,9 +268,57 @@ func TestDoctorRun_TargetRepositoryDelegatesToValidator(t *testing.T) {
 }
 
 func TestDoctorRun_TargetRepositoryWithoutValidatorIsNoop(t *testing.T) {
-	doctor := application.NewDoctor(validSnapshot(), nil)
+	doctor := application.NewDoctor(validSnapshot(), nil, nil)
 
 	sections := doctor.Run(context.Background(), "octo/widget")
 
 	assert.Len(t, sections, 3, "with no validator wired the repo target is ignored")
+}
+
+type fakeAuthorProbe struct {
+	result validationdomain.CheckResult
+	calls  int
+}
+
+func (probe *fakeAuthorProbe) Check(context.Context) validationdomain.CheckResult {
+	probe.calls++
+	return probe.result
+}
+
+func TestDoctor_AgentAPISectionComesLast(t *testing.T) {
+	probeResult := validationdomain.CheckResult{Name: "author directory", Status: validationdomain.StatusWarn, Detail: "acme: forbidden (403)"}
+	probe := &fakeAuthorProbe{result: probeResult}
+	validator := &fakeRepoValidator{}
+	doctor := application.NewDoctor(validSnapshot(), validator, probe)
+
+	sections := doctor.Run(context.Background(), "octo/widget")
+
+	names := make([]string, 0, len(sections))
+	for _, section := range sections {
+		names = append(names, section.Name)
+	}
+	assert.Equal(t, []string{"config", "database", "mappings", "octo/widget", "agent api"}, names)
+	assert.Equal(t, []validationdomain.CheckResult{probeResult}, sections[len(sections)-1].Checks)
+	assert.True(t, sections[len(sections)-1].OK(), "a warning does not fail the section")
+	assert.Equal(t, 1, probe.calls)
+}
+
+func TestDoctor_AgentAPISectionFollowsMappingsWithoutATarget(t *testing.T) {
+	doctor := application.NewDoctor(validSnapshot(), nil, &fakeAuthorProbe{})
+
+	sections := doctor.Run(context.Background(), "")
+
+	require.Len(t, sections, 4)
+	assert.Equal(t, "mappings", sections[2].Name)
+	assert.Equal(t, "agent api", sections[3].Name)
+}
+
+func TestDoctor_WithoutAuthorProbeHasNoAgentAPISection(t *testing.T) {
+	doctor := application.NewDoctor(validSnapshot(), nil, nil)
+
+	sections := doctor.Run(context.Background(), "")
+
+	for _, section := range sections {
+		assert.NotEqual(t, "agent api", section.Name, "the agent API is off, so the doctor has nothing to report")
+	}
 }

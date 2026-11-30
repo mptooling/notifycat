@@ -15,6 +15,7 @@ import (
 	"time"
 
 	diagnosticsapp "github.com/mptooling/notifycat/internal/diagnostics/application"
+	diagnosticsdomain "github.com/mptooling/notifycat/internal/diagnostics/domain"
 	diagnosticsinfra "github.com/mptooling/notifycat/internal/diagnostics/infrastructure"
 	"github.com/mptooling/notifycat/internal/kernel"
 	"github.com/mptooling/notifycat/internal/platform/bitbucket"
@@ -52,7 +53,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	snapshot := diagnosticsinfra.NewConfigSnapshot(cfg, entries, hasPathRules)
 	validator := buildValidator(cfg, provider)
 
-	doctor := diagnosticsapp.NewDoctor(snapshot, validator)
+	doctor := diagnosticsapp.NewDoctor(snapshot, validator, buildAuthorProbe(cfg, entries))
 	sections := doctor.Run(context.Background(), target)
 	if !diagnosticsinfra.WriteReport(stdout, sections) {
 		return 1
@@ -87,6 +88,37 @@ func providerHookProbe(hc *http.Client, cfg config.Config) validationdomain.Hook
 		}
 		return hook
 	}
+}
+
+// buildAuthorProbe returns nil when the agent API is off, so the report has no
+// agent api section. It must stay an untyped nil for the doctor's nil check.
+func buildAuthorProbe(cfg config.Config, entries []routingdomain.Entry) diagnosticsdomain.AuthorDirectoryProbe {
+	if !cfg.AgentAPIEnabled {
+		return nil
+	}
+	if cfg.GitProvider != kernel.ProviderBitbucket {
+		return diagnosticsinfra.NewSkippedAuthorDirectoryProbe(diagnosticsdomain.AuthorDirectoryNoGitHub)
+	}
+	if cfg.BitbucketToken.Reveal() == "" {
+		return diagnosticsinfra.NewSkippedAuthorDirectoryProbe(diagnosticsdomain.AuthorDirectoryNoToken)
+	}
+	hc := &http.Client{Timeout: 10 * time.Second}
+	client := bitbucket.NewClient(hc, cfg.BitbucketToken.Reveal(), cfg.BitbucketAuthEmail, bitbucket.WithBaseURL(cfg.BitbucketBaseURL))
+	return diagnosticsinfra.NewBitbucketAuthorDirectoryProbe(client, workspacesOf(entries))
+}
+
+func workspacesOf(entries []routingdomain.Entry) []string {
+	seen := map[string]bool{}
+	var workspaces []string
+	for _, entry := range entries {
+		workspace := strings.ToLower(entry.Org)
+		if seen[workspace] {
+			continue
+		}
+		seen[workspace] = true
+		workspaces = append(workspaces, workspace)
+	}
+	return workspaces
 }
 
 func parseArgs(args []string, stderr io.Writer) (target string, code int, ok bool) {

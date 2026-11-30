@@ -13,32 +13,40 @@ import (
 // Doctor implements diagnosticsdomain.Doctor. It validates a ConfigSnapshot and
 // delegates per-repo checks to a RepoValidator. Construct via NewDoctor.
 type Doctor struct {
-	snapshot  diagnosticsdomain.ConfigSnapshot
-	validator validationdomain.RepoValidator
+	snapshot    diagnosticsdomain.ConfigSnapshot
+	validator   validationdomain.RepoValidator
+	authorProbe diagnosticsdomain.AuthorDirectoryProbe
 }
 
-// NewDoctor returns a Doctor wired to snapshot and validator. validator may be
-// nil — Run then skips the per-repo Slack/GitHub checks even when a target
-// repository is given.
-func NewDoctor(snapshot diagnosticsdomain.ConfigSnapshot, validator validationdomain.RepoValidator) *Doctor {
-	return &Doctor{snapshot: snapshot, validator: validator}
+// NewDoctor returns a Doctor wired to snapshot, validator and authorProbe.
+// validator may be nil — Run then skips the per-repo Slack/GitHub checks even
+// when a target repository is given. authorProbe may be nil — Run then adds no
+// agent api section.
+func NewDoctor(snapshot diagnosticsdomain.ConfigSnapshot, validator validationdomain.RepoValidator, authorProbe diagnosticsdomain.AuthorDirectoryProbe) *Doctor {
+	return &Doctor{snapshot: snapshot, validator: validator, authorProbe: authorProbe}
 }
 
 // Run produces the report. The first three sections (config, database,
 // mappings) always run, in that order. When target is non-empty and a
 // validator is configured, a fourth section named after target is appended
-// with the per-mapping check results.
+// with the per-mapping check results. When an author probe is configured, the
+// agent api section comes last.
 func (d *Doctor) Run(ctx context.Context, target string) []diagnosticsdomain.Section {
 	sections := []diagnosticsdomain.Section{
 		CheckConfig(d.snapshot),
 		CheckDatabase(d.snapshot),
 		CheckMappings(d.snapshot),
 	}
-	if target == "" || d.validator == nil {
-		return sections
+	if target != "" && d.validator != nil {
+		report := d.validator.Validate(ctx, target)
+		sections = append(sections, diagnosticsdomain.Section{Name: target, Checks: report.Checks})
 	}
-	report := d.validator.Validate(ctx, target)
-	sections = append(sections, diagnosticsdomain.Section{Name: target, Checks: report.Checks})
+	if d.authorProbe != nil {
+		sections = append(sections, diagnosticsdomain.Section{
+			Name:   diagnosticsdomain.AgentAPISectionName,
+			Checks: []validationdomain.CheckResult{d.authorProbe.Check(ctx)},
+		})
+	}
 	return sections
 }
 

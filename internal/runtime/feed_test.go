@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	feeddomain "github.com/mptooling/notifycat/internal/feed/domain"
+	feedinfra "github.com/mptooling/notifycat/internal/feed/infrastructure"
 	"github.com/mptooling/notifycat/internal/kernel"
 	notificationapp "github.com/mptooling/notifycat/internal/notification/application"
 	"github.com/mptooling/notifycat/internal/platform/config"
@@ -286,4 +289,70 @@ func TestBuildProvider_ZeroPartySettingsUseTheDefaults(t *testing.T) {
 	provider := buildProvider(config.Config{Mappings: partyMappings()}, discardLogger())
 
 	assert.Equal(t, routingdomain.PartySettings{Reviewers: routingdomain.DefaultPartyReviewers, Deadline: routingdomain.DefaultPartyDeadline}, provider.PartySettings("acme/api", nil))
+}
+
+func TestProvideAuthorSource(t *testing.T) {
+	membersServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"values":[{"user":{"account_id":"557058:abc","nickname":"alice"}}]}`)
+	}))
+	t.Cleanup(membersServer.Close)
+	const bitbucketAccountID = "557058:0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+	testCases := []struct {
+		name              string
+		cfg               config.Config
+		wantType          feeddomain.AuthorSource
+		sampleID          string
+		wantForm          feeddomain.AuthorIDForm
+		wantMembersReason feeddomain.AuthorSourceFailure
+	}{
+		{
+			name: "bitbucket with a token reads the workspace",
+			cfg: config.Config{
+				GitProvider: kernel.ProviderBitbucket, BitbucketToken: config.Secret("token"),
+				BitbucketBaseURL: membersServer.URL,
+			},
+			wantType: &feedinfra.BitbucketAuthorSource{},
+			sampleID: bitbucketAccountID,
+			wantForm: feeddomain.AuthorIDFormStable,
+		},
+		{
+			name:              "bitbucket without a token reports no_token",
+			cfg:               config.Config{GitProvider: kernel.ProviderBitbucket},
+			wantType:          &feedinfra.BitbucketAuthorSource{},
+			sampleID:          "{0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0}",
+			wantForm:          feeddomain.AuthorIDFormAlias,
+			wantMembersReason: feeddomain.AuthorSourceFailureNoToken,
+		},
+		{
+			name:              "github is the placeholder source",
+			cfg:               config.Config{GitProvider: kernel.ProviderGitHub, GitHubToken: config.Secret("token")},
+			wantType:          &feedinfra.GitHubAuthorSource{},
+			sampleID:          "12345",
+			wantForm:          feeddomain.AuthorIDFormStable,
+			wantMembersReason: feeddomain.AuthorSourceFailureNotSupported,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := provideAuthorSource(&http.Client{Timeout: time.Second}, testCase.cfg)
+			_, err := source.Members(context.Background(), "workspace")
+
+			assert.IsType(t, testCase.wantType, source)
+			assert.Equal(t, testCase.wantForm, source.IDForm(testCase.sampleID))
+			if testCase.wantMembersReason == "" {
+				require.NoError(t, err)
+				return
+			}
+			var sourceErr *feeddomain.AuthorSourceError
+			require.ErrorAs(t, err, &sourceErr)
+			assert.Equal(t, testCase.wantMembersReason, sourceErr.Reason)
+		})
+	}
+}
+
+func TestProvideAuthorDirectorySettings(t *testing.T) {
+	settings := provideAuthorDirectorySettings(config.Config{AuthorCacheTTL: 90 * time.Minute})
+
+	assert.Equal(t, 90*time.Minute, settings.CacheTTL)
 }
