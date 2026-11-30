@@ -153,7 +153,5 @@ func NewRoutes(params routesParams) []httpx.Route {
 		PullRequests:  params.PullRequests,
 		Authors:       params.Authors,
 		Logger:        params.Logger,
-
-		AuthorRequestTimeout: domain.AuthorRequestTimeout,
 	})
 }

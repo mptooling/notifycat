@@ -40,13 +40,17 @@ type authorDirectoryFixture struct {
 }
 
 func newAuthorDirectoryFixture(source *fakeAuthorSource, catalog *fakeCatalog) authorDirectoryFixture {
+	return newAuthorDirectoryFixtureWithRequestTimeout(source, catalog, 0)
+}
+
+func newAuthorDirectoryFixtureWithRequestTimeout(source *fakeAuthorSource, catalog *fakeCatalog, requestTimeout time.Duration) authorDirectoryFixture {
 	logger, logs := captureLogger()
 	clock := &fakeClock{now: now}
 	directory := application.NewAuthorDirectory(domain.AuthorDirectoryParams{
 		Source:   source,
 		Catalog:  catalog,
 		Clock:    clock,
-		Settings: domain.AuthorDirectorySettings{CacheTTL: authorCacheTTL},
+		Settings: domain.AuthorDirectorySettings{CacheTTL: authorCacheTTL, RequestTimeout: requestTimeout},
 		Logger:   logger,
 	})
 	return authorDirectoryFixture{source: source, clock: clock, logs: logs, directory: directory}
@@ -768,9 +772,14 @@ func TestAuthorDirectory_AForbiddenEmailFilterDoesNotStopHostCalls(t *testing.T)
 
 func directoryWithARefreshThatWaits(t *testing.T) authorDirectoryFixture {
 	t.Helper()
+	return directoryWithARefreshThatWaitsAndRequestTimeout(t, 0)
+}
+
+func directoryWithARefreshThatWaitsAndRequestTimeout(t *testing.T, requestTimeout time.Duration) authorDirectoryFixture {
+	t.Helper()
 	source := newFakeAuthorSource()
 	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{alice, bob}}
-	fixture := newAuthorDirectoryFixture(source, &fakeCatalog{repositories: []string{"acme/api"}})
+	fixture := newAuthorDirectoryFixtureWithRequestTimeout(source, &fakeCatalog{repositories: []string{"acme/api"}}, requestTimeout)
 	_, err := fixture.directory.List(context.Background(), "")
 	require.NoError(t, err)
 	fixture.clock.advance(authorCacheTTL)
@@ -1014,4 +1023,80 @@ func TestAuthorDirectory_AnEmailFailureStopsTheLaterOrganizationsOfTheRequest(t 
 
 	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
 	assert.Equal(t, []emailKey{{organization: "acme", email: aliceEmail}}, source.findByEmailKey, "the first host failure stops the host calls of the request")
+}
+
+func TestAuthorDirectory_ListEndsAtTheRequestTimeout(t *testing.T) {
+	fixture := directoryWithARefreshThatWaitsAndRequestTimeout(t, 20*time.Millisecond)
+	type listResult struct {
+		authors []domain.Author
+		err     error
+	}
+	done := make(chan listResult, 1)
+
+	go func() {
+		authors, err := fixture.directory.List(context.Background(), "")
+		done <- listResult{authors: authors, err: err}
+	}()
+
+	select {
+	case result := <-done:
+		require.ErrorIs(t, result.err, domain.ErrAuthorDirectoryUnavailable)
+		assert.Empty(t, result.authors)
+	case <-time.After(time.Second):
+		require.FailNow(t, "List waits past its request timeout")
+	}
+}
+
+func TestAuthorDirectory_ResolveAllEndsAtTheRequestTimeout(t *testing.T) {
+	fixture := directoryWithARefreshThatWaitsAndRequestTimeout(t, 20*time.Millisecond)
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := fixture.directory.ResolveAll(context.Background(), []string{"zed"})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	case <-time.After(time.Second):
+		require.FailNow(t, "ResolveAll waits past its request timeout")
+	}
+}
+
+func TestAuthorDirectory_ResolveAllRunsUnderTheRequestTimeout(t *testing.T) {
+	testCases := []struct {
+		name           string
+		requestTimeout time.Duration
+		wantTimeout    time.Duration
+	}{
+		{name: "a set timeout is used", requestTimeout: time.Minute, wantTimeout: time.Minute},
+		{name: "zero falls back to the default", requestTimeout: 0, wantTimeout: domain.AuthorRequestTimeout},
+		{name: "a negative timeout falls back to the default", requestTimeout: -time.Second, wantTimeout: domain.AuthorRequestTimeout},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := newFakeAuthorSource()
+			source.users[alice.ID] = alice
+			fixture := newAuthorDirectoryFixtureWithRequestTimeout(source, &fakeCatalog{repositories: []string{"acme/api"}}, testCase.requestTimeout)
+			started := time.Now()
+
+			lookups, err := fixture.directory.ResolveAll(context.Background(), []string{alice.ID})
+
+			require.NoError(t, err)
+			require.Len(t, lookups, 1)
+			assert.Equal(t, []domain.Author{alice}, lookups[0].Matches)
+			require.Len(t, source.findByIDDeadlines, 1)
+			assert.WithinDuration(t, started.Add(testCase.wantTimeout), source.findByIDDeadlines[0], time.Second)
+		})
+	}
+}
+
+func TestAuthorDirectory_ListWithAZeroRequestTimeoutUsesTheDefault(t *testing.T) {
+	fixture := newAuthorDirectoryFixtureWithRequestTimeout(twoOrganizationsSource(), twoOrganizationsCatalog(), 0)
+
+	authors, err := fixture.directory.List(context.Background(), "")
+
+	require.NoError(t, err, "a zero timeout is never an expired deadline")
+	assert.Len(t, authors, 6)
 }

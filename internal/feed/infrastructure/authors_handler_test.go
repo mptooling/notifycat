@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/mptooling/notifycat/internal/feed/domain"
 )
@@ -102,14 +102,11 @@ func TestAuthorsHandler_NoPrincipalIs401(t *testing.T) {
 	assert.Zero(t, fixture.authors.listCalls)
 }
 
-func TestAuthorsHandler_SlowDirectoryGives503(t *testing.T) {
-	fixture := newFeedFixtureWithAuthorTimeout(20 * time.Millisecond)
-	fixture.authors.waitsForDeadline = true
-	started := time.Now()
+func TestAuthorsHandler_ListKeepsTheRequestContextWithoutADeadline(t *testing.T) {
+	fixture := newFeedFixture()
 
 	recorder := fixture.do(http.MethodGet, "/api/v1/authors", "")
 
-	assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
-	assert.JSONEq(t, `{"error":"author_directory_unavailable"}`, recorder.Body.String())
-	assert.Less(t, time.Since(started), time.Second, "the request ends at its deadline")
+	require.Equal(t, http.StatusOK, recorder.Code)
+	assert.False(t, fixture.authors.listHasDeadline, "the directory applies its own request timeout")
 }

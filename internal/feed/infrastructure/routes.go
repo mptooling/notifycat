@@ -12,15 +12,10 @@ import (
 
 // NewRoutes returns the agent feed routes; the caller guards them with the bearer middleware.
 func NewRoutes(params domain.RoutesParams) []httpx.Route {
-	subscriptionsHandler := &subsHandler{
-		subscriptions:        params.Subscriptions,
-		authors:              params.Authors,
-		logger:               params.Logger,
-		authorRequestTimeout: params.AuthorRequestTimeout,
-	}
+	subscriptionsHandler := &subsHandler{subscriptions: params.Subscriptions, authors: params.Authors, logger: params.Logger}
 	pullRequestsHandler := &prsHandler{pullRequests: params.PullRequests, logger: params.Logger}
 	repositoriesHandler := &reposHandler{subscriptions: params.Subscriptions}
-	authorsHandler := &authorsHandler{authors: params.Authors, logger: params.Logger, authorRequestTimeout: params.AuthorRequestTimeout}
+	authorsHandler := &authorsHandler{authors: params.Authors, logger: params.Logger}
 	return []httpx.Route{
 		{Pattern: domain.ListSubscriptionsPattern, Handler: http.HandlerFunc(subscriptionsHandler.list)},
 		{Pattern: domain.AddSubscriptionsPattern, Handler: http.HandlerFunc(subscriptionsHandler.add)},

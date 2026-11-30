@@ -492,14 +492,11 @@ func TestSubsHandler_RemoveAuthorNoPrincipalIs401(t *testing.T) {
 	assert.Zero(t, fixture.subscriptions.removeAuthorCalls)
 }
 
-func TestSubsHandler_AddRunsUnderTheAuthorDeadline(t *testing.T) {
-	const authorRequestTimeout = time.Minute
-	fixture := newFeedFixtureWithAuthorTimeout(authorRequestTimeout)
-	started := time.Now()
+func TestSubsHandler_AddKeepsTheRequestContextWithoutADeadline(t *testing.T) {
+	fixture := newFeedFixture()
 
-	recorder := fixture.do(http.MethodPost, "/api/v1/subs", `{"authors":["alice"]}`)
+	recorder := fixture.do(http.MethodPost, "/api/v1/subs", `{"repositories":["acme/api"],"authors":["alice"]}`)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
-	require.True(t, fixture.subscriptions.addHasDeadline)
-	assert.WithinDuration(t, started.Add(authorRequestTimeout), fixture.subscriptions.addDeadline, time.Second)
+	assert.False(t, fixture.subscriptions.addHasDeadline, "the author deadline belongs to the directory, so it never ends the writes")
 }

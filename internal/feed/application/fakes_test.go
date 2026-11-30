@@ -27,6 +27,7 @@ type fakeSubscriptionStore struct {
 	deleteErr     error
 	listErr       error
 	addErr        error
+	addWait       time.Duration
 	nextID        int64
 
 	deletedRepositories   [][]string
@@ -72,7 +73,10 @@ func (store *fakeSubscriptionStore) seedOfType(subscriptionType domain.Subscript
 	}
 }
 
-func (store *fakeSubscriptionStore) List(_ context.Context, token string) ([]domain.Subscription, error) {
+func (store *fakeSubscriptionStore) List(ctx context.Context, token string) ([]domain.Subscription, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if store.listErr != nil {
 		return nil, store.listErr
 	}
@@ -85,8 +89,11 @@ func (store *fakeSubscriptionStore) List(_ context.Context, token string) ([]dom
 	return listed, nil
 }
 
-func (store *fakeSubscriptionStore) Add(_ context.Context, request domain.NewSubscriptions) (int, error) {
+func (store *fakeSubscriptionStore) Add(ctx context.Context, request domain.NewSubscriptions) (int, error) {
 	store.addCalls = append(store.addCalls, request)
+	if err := waitLikeADatabase(ctx, store.addWait); err != nil {
+		return 0, err
+	}
 	if store.addErr != nil {
 		return 0, store.addErr
 	}
@@ -289,6 +296,7 @@ type fakeAuthorSubscriptionStore struct {
 	addCalls      []domain.NewAuthorSubscriptions
 	listErr       error
 	addErr        error
+	addWait       time.Duration
 }
 
 func (store *fakeAuthorSubscriptionStore) seed(token string, authorIDs ...string) {
@@ -299,7 +307,10 @@ func (store *fakeAuthorSubscriptionStore) seed(token string, authorIDs ...string
 	}
 }
 
-func (store *fakeAuthorSubscriptionStore) List(_ context.Context, token string) ([]domain.AuthorSubscription, error) {
+func (store *fakeAuthorSubscriptionStore) List(ctx context.Context, token string) ([]domain.AuthorSubscription, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if store.listErr != nil {
 		return nil, store.listErr
 	}
@@ -312,8 +323,11 @@ func (store *fakeAuthorSubscriptionStore) List(_ context.Context, token string) 
 	return listed, nil
 }
 
-func (store *fakeAuthorSubscriptionStore) Add(_ context.Context, request domain.NewAuthorSubscriptions) (int, error) {
+func (store *fakeAuthorSubscriptionStore) Add(ctx context.Context, request domain.NewAuthorSubscriptions) (int, error) {
 	store.addCalls = append(store.addCalls, request)
+	if err := waitLikeADatabase(ctx, store.addWait); err != nil {
+		return 0, err
+	}
 	if store.addErr != nil {
 		return 0, store.addErr
 	}
@@ -339,6 +353,15 @@ func (store *fakeAuthorSubscriptionStore) Delete(_ context.Context, token string
 		}
 	}
 	return domain.AuthorSubscription{}, domain.ErrSubscriptionNotFound
+}
+
+func waitLikeADatabase(ctx context.Context, wait time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(wait):
+		return nil
+	}
 }
 
 type fakeAuthorDirectory struct {
@@ -547,6 +570,7 @@ type fakeAuthorSource struct {
 	nicknames           map[string]domain.Author
 	findByNicknameErr   error
 	findByNicknameCalls []string
+	findByIDDeadlines   []time.Time
 }
 
 func newFakeAuthorSource() *fakeAuthorSource {
@@ -591,6 +615,9 @@ func (source *fakeAuthorSource) FindByID(ctx context.Context, id string) (domain
 	source.mutex.Lock()
 	defer source.mutex.Unlock()
 	source.findByIDCalls = append(source.findByIDCalls, id)
+	if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+		source.findByIDDeadlines = append(source.findByIDDeadlines, deadline)
+	}
 	if source.findByIDWaits {
 		<-ctx.Done()
 		return domain.Author{}, false, &domain.AuthorSourceError{Reason: domain.AuthorSourceFailureRequestFailed}

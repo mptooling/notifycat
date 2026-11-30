@@ -112,19 +112,13 @@ type fakeAuthorDirectory struct {
 	cachedCalls  int
 	gotCachedIDs []string
 
-	waitsForDeadline bool
+	listHasDeadline bool
 }
 
 func (fake *fakeAuthorDirectory) List(ctx context.Context, query string) ([]domain.Author, error) {
 	fake.listCalls++
 	fake.gotQuery = query
-	if fake.waitsForDeadline {
-		select {
-		case <-ctx.Done():
-			return nil, domain.ErrAuthorDirectoryUnavailable
-		case <-time.After(2 * time.Second):
-		}
-	}
+	_, fake.listHasDeadline = ctx.Deadline()
 	return fake.listed, fake.err
 }
 
@@ -159,10 +153,6 @@ type feedFixture struct {
 }
 
 func newFeedFixture() feedFixture {
-	return newFeedFixtureWithAuthorTimeout(domain.AuthorRequestTimeout)
-}
-
-func newFeedFixtureWithAuthorTimeout(authorRequestTimeout time.Duration) feedFixture {
 	fixture := feedFixture{
 		subscriptions: &fakeSubscriptions{},
 		authors:       &fakeAuthorDirectory{},
@@ -176,8 +166,6 @@ func newFeedFixtureWithAuthorTimeout(authorRequestTimeout time.Duration) feedFix
 		PullRequests:  fixture.pullRequests,
 		Authors:       fixture.authors,
 		Logger:        logger,
-
-		AuthorRequestTimeout: authorRequestTimeout,
 	}) {
 		fixture.mux.Handle(route.Pattern, route.Handler)
 	}

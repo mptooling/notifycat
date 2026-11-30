@@ -17,15 +17,16 @@ import (
 
 // AuthorDirectory implements domain.AuthorDirectory.
 type AuthorDirectory struct {
-	source    domain.AuthorSource
-	catalog   domain.RepositoryCatalog
-	clock     domain.Clock
-	cacheTTL  time.Duration
-	logger    *slog.Logger
-	mutex     sync.Mutex
-	entries   map[string]authorCacheEntry
-	failedAt  map[string]time.Time
-	refreshes singleflight.Group
+	source         domain.AuthorSource
+	catalog        domain.RepositoryCatalog
+	clock          domain.Clock
+	cacheTTL       time.Duration
+	requestTimeout time.Duration
+	logger         *slog.Logger
+	mutex          sync.Mutex
+	entries        map[string]authorCacheEntry
+	failedAt       map[string]time.Time
+	refreshes      singleflight.Group
 }
 
 var _ domain.AuthorDirectory = (*AuthorDirectory)(nil)
@@ -97,14 +98,19 @@ func (lists organizationMemberLists) mayMissMembers() bool {
 
 // NewAuthorDirectory builds AuthorDirectory.
 func NewAuthorDirectory(params domain.AuthorDirectoryParams) *AuthorDirectory {
+	requestTimeout := params.Settings.RequestTimeout
+	if requestTimeout <= 0 {
+		requestTimeout = domain.AuthorRequestTimeout
+	}
 	return &AuthorDirectory{
-		source:   params.Source,
-		catalog:  params.Catalog,
-		clock:    params.Clock,
-		cacheTTL: params.Settings.CacheTTL,
-		logger:   params.Logger,
-		entries:  map[string]authorCacheEntry{},
-		failedAt: map[string]time.Time{},
+		source:         params.Source,
+		catalog:        params.Catalog,
+		clock:          params.Clock,
+		cacheTTL:       params.Settings.CacheTTL,
+		requestTimeout: requestTimeout,
+		logger:         params.Logger,
+		entries:        map[string]authorCacheEntry{},
+		failedAt:       map[string]time.Time{},
 	}
 }
 
@@ -114,6 +120,8 @@ func (directory *AuthorDirectory) List(ctx context.Context, query string) ([]dom
 	if len(organizations) == 0 {
 		return []domain.Author{}, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, directory.requestTimeout)
+	defer cancel()
 	lists := directory.memberLists(ctx, organizations, true)
 	if lists.read == 0 || ctx.Err() != nil {
 		return nil, domain.ErrAuthorDirectoryUnavailable
@@ -144,6 +152,8 @@ func (directory *AuthorDirectory) Resolve(ctx context.Context, value string) (do
 
 // ResolveAll implements domain.AuthorDirectory.
 func (directory *AuthorDirectory) ResolveAll(ctx context.Context, values []string) ([]domain.AuthorLookup, error) {
+	ctx, cancel := context.WithTimeout(ctx, directory.requestTimeout)
+	defer cancel()
 	resolution := &authorResolution{directory: directory, organizations: directory.organizations()}
 	lookups := make([]domain.AuthorLookup, 0, len(values))
 	for _, value := range values {

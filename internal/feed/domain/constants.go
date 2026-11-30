@@ -42,7 +42,7 @@ const (
 // A members filter that returns anybody for it was not applied.
 const EmailFilterCheckAddress = "notifycat-filter-check@example.invalid"
 
-// AuthorRequestTimeout caps how long GET /api/v1/authors and POST /api/v1/subs wait for the author directory.
+// AuthorRequestTimeout caps how long one List or ResolveAll call of the author directory waits for the git host.
 const AuthorRequestTimeout = 10 * time.Second
 
 // AuthorDirectoryRefreshTimeout caps one shared refresh of an organization's member list.

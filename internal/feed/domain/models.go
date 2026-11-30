@@ -281,6 +281,8 @@ type AuthorSinceQuery struct {
 // AuthorDirectorySettings are the settings of the author directory.
 type AuthorDirectorySettings struct {
 	CacheTTL time.Duration
+	// RequestTimeout caps one List or ResolveAll call; zero or less means AuthorRequestTimeout.
+	RequestTimeout time.Duration
 }
 
 // AuthorDirectoryParams are the dependencies of the author directory.
@@ -302,9 +304,8 @@ type AuthorFeedParams struct {
 
 // RoutesParams are the dependencies of the feed routes.
 type RoutesParams struct {
-	Subscriptions        Subscriptions
-	PullRequests         PullRequests
-	Authors              AuthorDirectory
-	Logger               *slog.Logger
-	AuthorRequestTimeout time.Duration
+	Subscriptions Subscriptions
+	PullRequests  PullRequests
+	Authors       AuthorDirectory
+	Logger        *slog.Logger
 }

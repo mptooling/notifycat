@@ -841,6 +841,10 @@ type directoryBackedFixture struct {
 }
 
 func newDirectoryBackedFixture(source *fakeAuthorSource) directoryBackedFixture {
+	return newDirectoryBackedFixtureWithRequestTimeout(source, 0)
+}
+
+func newDirectoryBackedFixtureWithRequestTimeout(source *fakeAuthorSource, requestTimeout time.Duration) directoryBackedFixture {
 	logger, logs := captureLogger()
 	catalog := &fakeCatalog{repositories: []string{"acme/api"}}
 	clock := &fakeClock{now: now}
@@ -850,7 +854,7 @@ func newDirectoryBackedFixture(source *fakeAuthorSource) directoryBackedFixture 
 		Source:   source,
 		Catalog:  catalog,
 		Clock:    clock,
-		Settings: domain.AuthorDirectorySettings{CacheTTL: authorCacheTTL},
+		Settings: domain.AuthorDirectorySettings{CacheTTL: authorCacheTTL, RequestTimeout: requestTimeout},
 		Logger:   logger,
 	})
 	subscriptions := application.NewSubscriptions(domain.SubscriptionsParams{
@@ -971,6 +975,23 @@ func TestSubscriptions_AddDeadlineDuringResolveWritesNothing(t *testing.T) {
 	logs := fixture.logs.String()
 	assert.NotContains(t, logs, "feed author not verified")
 	assert.NotContains(t, logs, "feed author directory unavailable", "a deadline is not logged as a host failure")
+}
+
+func TestSubscriptions_AddWritesAfterTheAuthorDeadlinePasses(t *testing.T) {
+	const requestTimeout = 20 * time.Millisecond
+	source := newFakeAuthorSource()
+	source.users["557058:alice"] = domain.Author{ID: "557058:alice"}
+	fixture := newDirectoryBackedFixtureWithRequestTimeout(source, requestTimeout)
+	fixture.repositories.addWait = 2 * requestTimeout
+	fixture.authorStore.addWait = 2 * requestTimeout
+
+	listed, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}, Authors: []string{"557058:alice"}})
+
+	require.NoError(t, err, "the author deadline covers the directory only, not the writes")
+	assert.Equal(t, []string{"acme/api"}, repositoriesOf(listed.Repositories))
+	assert.Equal(t, []string{"557058:alice"}, authorIDsOf(listed.Authors))
+	require.Len(t, source.findByIDDeadlines, 1)
+	assert.WithinDuration(t, time.Now(), source.findByIDDeadlines[0], time.Second, "the directory lookup still runs under the author deadline")
 }
 
 func TestSubscriptions_AddRepositoriesOnlyLeavesTheAuthorsAlone(t *testing.T) {
