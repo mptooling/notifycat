@@ -788,8 +788,16 @@ func directoryWithARefreshThatWaitsAndRequestTimeout(t *testing.T, requestTimeou
 	return fixture
 }
 
-func TestAuthorDirectory_ListAfterTheDeadlineIsUnavailable(t *testing.T) {
-	fixture := directoryWithARefreshThatWaits(t)
+func coldDirectoryWithARefreshThatWaits(t *testing.T, requestTimeout time.Duration) authorDirectoryFixture {
+	t.Helper()
+	source := newFakeAuthorSource()
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{alice, bob}}
+	source.gateMembers(t, "acme")
+	return newAuthorDirectoryFixtureWithRequestTimeout(source, &fakeCatalog{repositories: []string{"acme/api"}}, requestTimeout)
+}
+
+func TestAuthorDirectory_ListAfterTheDeadlineWithNoListInMemoryIsUnavailable(t *testing.T) {
+	fixture := coldDirectoryWithARefreshThatWaits(t, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 
@@ -1026,7 +1034,7 @@ func TestAuthorDirectory_AnEmailFailureStopsTheLaterOrganizationsOfTheRequest(t 
 }
 
 func TestAuthorDirectory_ListEndsAtTheRequestTimeout(t *testing.T) {
-	fixture := directoryWithARefreshThatWaitsAndRequestTimeout(t, 20*time.Millisecond)
+	fixture := coldDirectoryWithARefreshThatWaits(t, 20*time.Millisecond)
 	type listResult struct {
 		authors []domain.Author
 		err     error
@@ -1183,4 +1191,76 @@ func TestAuthorDirectory_ListReadsACachedOrganizationWhileOthersAreSlow(t *testi
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.Author{carol}, authors, "a cached organization needs no read slot")
+}
+
+func TestAuthorDirectory_ListServesTheOldListOfASlowOrganizationAtTheDeadline(t *testing.T) {
+	fixture := directoryWithARefreshThatWaitsAndRequestTimeout(t, 20*time.Millisecond)
+
+	authors, err := fixture.directory.List(context.Background(), "")
+
+	require.NoError(t, err, "an organization with a list in memory is stale, not failed")
+	assert.Equal(t, []domain.Author{alice, bob}, authors)
+	assert.Equal(t, 2, fixture.source.membersCallsFor("acme"), "the old entry is past the TTL, so the call starts a refresh")
+}
+
+func TestAuthorDirectory_HangingRefreshesDoNotBlockOtherOrganizations(t *testing.T) {
+	const hangingOrganizations = domain.AuthorDirectoryParallelReads + 1
+	source := newFakeAuthorSource()
+	catalog := &fakeCatalog{}
+	for index := range hangingOrganizations {
+		organization := fmt.Sprintf("org-%d", index)
+		catalog.organizations = append(catalog.organizations, organization)
+		source.gateMembers(t, organization)
+	}
+	fixture := newAuthorDirectoryFixtureWithRequestTimeout(source, catalog, 50*time.Millisecond)
+	_, err := fixture.directory.List(context.Background(), "")
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	_, err = fixture.directory.List(context.Background(), "")
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	require.Equal(t, hangingOrganizations, source.startedMembersCalls(), "every hanging refresh is in flight")
+	catalog.organizations = append(catalog.organizations, "zeta")
+	source.members["zeta"] = domain.OrganizationMembers{Authors: []domain.Author{carol}}
+
+	authors, err := fixture.directory.List(context.Background(), "")
+
+	require.NoError(t, err, "waiting for a refresh in flight holds no read slot")
+	assert.Equal(t, []domain.Author{carol}, authors)
+	for index := range hangingOrganizations {
+		assert.Equal(t, 1, source.membersCallsFor(fmt.Sprintf("org-%d", index)), "a call joins the refresh in flight")
+	}
+}
+
+func TestAuthorDirectory_ListReadsAtMostTheParallelLimitAfterEarlierRefreshesEnded(t *testing.T) {
+	source := newFakeAuthorSource()
+	catalog := &fakeCatalog{}
+	for index := range domain.AuthorDirectoryParallelReads + 1 {
+		organization := fmt.Sprintf("org-%d", index)
+		catalog.organizations = append(catalog.organizations, organization)
+		source.members[organization] = domain.OrganizationMembers{Authors: []domain.Author{{ID: "557058:" + organization}}}
+	}
+	fixture := newAuthorDirectoryFixture(source, catalog)
+	_, err := fixture.directory.List(context.Background(), "")
+	require.NoError(t, err)
+	fixture.clock.advance(authorCacheTTL)
+	var releases []func()
+	for _, organization := range catalog.organizations {
+		releases = append(releases, source.gateMembers(t, organization))
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := fixture.directory.List(context.Background(), "")
+		done <- err
+	}()
+
+	require.Eventually(t, func() bool {
+		return source.startedMembersCalls() == 2*domain.AuthorDirectoryParallelReads+1
+	}, time.Second, time.Millisecond)
+	assert.Never(t, func() bool {
+		return source.startedMembersCalls() > 2*domain.AuthorDirectoryParallelReads+1
+	}, 50*time.Millisecond, time.Millisecond, "a refresh that ended is no longer in flight, so its next refresh needs a slot")
+
+	for _, release := range releases {
+		release()
+	}
+	require.NoError(t, <-done)
 }

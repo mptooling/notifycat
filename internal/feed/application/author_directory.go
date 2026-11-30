@@ -26,6 +26,7 @@ type AuthorDirectory struct {
 	mutex          sync.Mutex
 	entries        map[string]authorCacheEntry
 	failedAt       map[string]time.Time
+	refreshing     map[string]bool
 	refreshes      singleflight.Group
 }
 
@@ -111,6 +112,7 @@ func NewAuthorDirectory(params domain.AuthorDirectoryParams) *AuthorDirectory {
 		logger:         params.Logger,
 		entries:        map[string]authorCacheEntry{},
 		failedAt:       map[string]time.Time{},
+		refreshing:     map[string]bool{},
 	}
 }
 
@@ -365,11 +367,10 @@ func (directory *AuthorDirectory) readOrganizations(ctx context.Context, organiz
 	var toRefresh []int
 	for index, organization := range organizations {
 		state := directory.cacheState(organization)
-		if state.fresh || state.retryLater || !refreshAllowed {
-			reads[index] = organizationRead{entry: state.entry, available: state.stored}
-			continue
+		reads[index] = organizationRead{entry: state.entry, available: state.stored}
+		if refreshAllowed && !state.fresh && !state.retryLater {
+			toRefresh = append(toRefresh, index)
 		}
-		toRefresh = append(toRefresh, index)
 	}
 	directory.refreshInParallel(ctx, organizations, toRefresh, reads)
 	return reads
@@ -380,23 +381,38 @@ func (directory *AuthorDirectory) refreshInParallel(ctx context.Context, organiz
 	var readers sync.WaitGroup
 	defer readers.Wait()
 	for _, index := range toRefresh {
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
+		releaseSlot, ready := directory.readSlot(ctx, slots, organizations[index])
+		if !ready {
 			return
 		}
 		readers.Go(func() {
-			defer func() { <-slots }()
-			reads[index] = directory.awaitRefresh(ctx, organizations[index])
+			defer releaseSlot()
+			if read, finished := directory.awaitRefresh(ctx, organizations[index]); finished {
+				reads[index] = read
+			}
 		})
 	}
 }
 
-func (directory *AuthorDirectory) awaitRefresh(ctx context.Context, organization string) organizationRead {
+func (directory *AuthorDirectory) readSlot(ctx context.Context, slots chan struct{}, organization string) (func(), bool) {
+	if directory.refreshInFlight(organization) {
+		return func() {}, true
+	}
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }, true
+	case <-ctx.Done():
+		return nil, false
+	}
+}
+
+func (directory *AuthorDirectory) awaitRefresh(ctx context.Context, organization string) (organizationRead, bool) {
 	if ctx.Err() != nil {
-		return organizationRead{}
+		return organizationRead{}, false
 	}
 	refreshed := directory.refreshes.DoChan(organization, func() (any, error) {
+		directory.markRefreshing(organization, true)
+		defer directory.markRefreshing(organization, false)
 		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), domain.AuthorDirectoryRefreshTimeout)
 		defer cancel()
 		return directory.refresh(refreshCtx, organization)
@@ -404,13 +420,29 @@ func (directory *AuthorDirectory) awaitRefresh(ctx context.Context, organization
 	select {
 	case result := <-refreshed:
 		if result.Err != nil {
-			return organizationRead{}
+			return organizationRead{}, true
 		}
 		entry, _ := result.Val.(authorCacheEntry)
-		return organizationRead{entry: entry, available: true}
+		return organizationRead{entry: entry, available: true}, true
 	case <-ctx.Done():
-		return organizationRead{}
+		return organizationRead{}, false
 	}
+}
+
+func (directory *AuthorDirectory) refreshInFlight(organization string) bool {
+	directory.mutex.Lock()
+	defer directory.mutex.Unlock()
+	return directory.refreshing[organization]
+}
+
+func (directory *AuthorDirectory) markRefreshing(organization string, refreshing bool) {
+	directory.mutex.Lock()
+	defer directory.mutex.Unlock()
+	if refreshing {
+		directory.refreshing[organization] = true
+		return
+	}
+	delete(directory.refreshing, organization)
 }
 
 func (directory *AuthorDirectory) refresh(ctx context.Context, organization string) (authorCacheEntry, error) {

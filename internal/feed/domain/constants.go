@@ -48,7 +48,7 @@ const AuthorRequestTimeout = 10 * time.Second
 // AuthorDirectoryRefreshTimeout caps one shared refresh of an organization's member list.
 const AuthorDirectoryRefreshTimeout = time.Minute
 
-// AuthorDirectoryParallelReads caps how many organizations one directory call reads from the git host at the same time.
+// AuthorDirectoryParallelReads caps how many member-list refreshes one directory call starts at the same time.
 const AuthorDirectoryParallelReads = 4
 
 // AuthorDirectoryRetryInterval is how long the author directory waits before it asks the host again after a failed refresh.
