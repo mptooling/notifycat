@@ -15,6 +15,9 @@ const (
 	MemberPageLen = 100
 	// MaxMemberPages bounds how many pages ListWorkspaceMembers reads.
 	MaxMemberPages = 50
+	// membersPathPrefix and membersPathSuffix enclose the one workspace segment, a slug or a braced uuid, of a members page path.
+	membersPathPrefix = "/workspaces/"
+	membersPathSuffix = "/members"
 	// memberProbePageLen keeps the access check of ReadWorkspaceMembersPage small.
 	memberProbePageLen = 1
 	// memberPageMaxRespMiB allows about 40 KiB for each of the MemberPageLen entries of a page.
@@ -51,8 +54,10 @@ func (c *Client) ListWorkspaceMembers(ctx context.Context, workspace string) (Wo
 			result.Truncated = true
 			break
 		}
-		if err := c.requireMembersPage(next, workspace, method); err != nil {
-			return WorkspaceMembers{}, err
+		if pageNumber > 0 {
+			if err := c.requireMembersPage(next, method); err != nil {
+				return WorkspaceMembers{}, err
+			}
 		}
 		values, nextURL, err := c.getPaginated(ctx, next, method, memberPageMaxRespMiB<<20)
 		if err != nil {
@@ -137,7 +142,7 @@ func decodeMemberEntries(values json.RawMessage, method string) ([]Member, error
 	return members, nil
 }
 
-func (c *Client) requireMembersPage(target, workspace, method string) error {
+func (c *Client) requireMembersPage(target, method string) error {
 	if strings.HasPrefix(target, "/") {
 		target = c.baseURL + target
 	}
@@ -146,9 +151,19 @@ func (c *Client) requireMembersPage(target, workspace, method string) error {
 	if targetErr != nil || baseErr != nil || targetURL.Scheme != baseURL.Scheme || targetURL.Host != baseURL.Host {
 		return fmt.Errorf("bitbucket: %s: next page is on another host", method)
 	}
-	membersPath := strings.TrimSuffix(baseURL.Path, "/") + "/workspaces/" + workspace + "/members"
-	if !strings.EqualFold(targetURL.Path, membersPath) {
-		return fmt.Errorf("bitbucket: %s: next page is not a members page of the workspace", method)
+	if !isMembersPath(targetURL.Path, strings.TrimSuffix(baseURL.Path, "/")) {
+		return fmt.Errorf("bitbucket: %s: next page is not a members page of a workspace", method)
 	}
 	return nil
+}
+
+func isMembersPath(path, basePath string) bool {
+	prefix := basePath + membersPathPrefix
+	if len(path) <= len(prefix)+len(membersPathSuffix) ||
+		!strings.EqualFold(path[:len(prefix)], prefix) ||
+		!strings.EqualFold(path[len(path)-len(membersPathSuffix):], membersPathSuffix) {
+		return false
+	}
+	workspace := path[len(prefix) : len(path)-len(membersPathSuffix)]
+	return !strings.Contains(workspace, "/")
 }
