@@ -621,10 +621,10 @@ func TestSubscriptions_AddAuthorCap(t *testing.T) {
 		requested     []string
 		wantErr       bool
 	}{
-		{name: "199 stored and 2 new", storedAuthors: 199, requested: []string{"carol-nick", "dave-nick"}, wantErr: true},
-		{name: "199 stored and 1 new", storedAuthors: 199, requested: []string{"carol-nick"}},
-		{name: "199 stored, 1 new and 1 already stored", storedAuthors: 199, requested: []string{"carol-nick", "stored-0"}},
-		{name: "199 stored and 1 new typed twice", storedAuthors: 199, requested: []string{"carol-nick", followedCarol.ID}},
+		{name: "199 stored and 2 new", storedAuthors: domain.MaxAuthorSubscriptionsPerToken - 1, requested: []string{"carol-nick", "dave-nick"}, wantErr: true},
+		{name: "199 stored and 1 new", storedAuthors: domain.MaxAuthorSubscriptionsPerToken - 1, requested: []string{"carol-nick"}},
+		{name: "199 stored, 1 new and 1 already stored", storedAuthors: domain.MaxAuthorSubscriptionsPerToken - 1, requested: []string{"carol-nick", "stored-0"}},
+		{name: "199 stored and 1 new typed twice", storedAuthors: domain.MaxAuthorSubscriptionsPerToken - 1, requested: []string{"carol-nick", followedCarol.ID}},
 		{name: "200 repository subscriptions do not count", storedRepos: domain.MaxSubscriptionsPerToken, requested: []string{"carol-nick"}},
 	}
 	for _, testCase := range testCases {
@@ -643,7 +643,7 @@ func TestSubscriptions_AddAuthorCap(t *testing.T) {
 
 			if testCase.wantErr {
 				require.ErrorIs(t, err, domain.ErrTooManyAuthorSubscriptions)
-				assert.Contains(t, err.Error(), "author", "the text names the rule")
+				assert.EqualError(t, err, "feed: too many author subscriptions")
 				assert.Empty(t, fixture.authorStore.addCalls)
 				return
 			}
@@ -662,6 +662,7 @@ func TestSubscriptions_AddAuthorCapRejectsBeforeAnyWrite(t *testing.T) {
 	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}, Authors: []string{"carol-nick"}})
 
 	require.ErrorIs(t, err, domain.ErrTooManyAuthorSubscriptions)
+	assert.EqualError(t, err, "feed: too many author subscriptions")
 	assert.Empty(t, fixture.repositories.addCalls, "the author cap rejects the request before the repository write")
 }
 
@@ -727,7 +728,7 @@ func TestSubscriptions_AddAlreadyFollowedAuthorWritesNothing(t *testing.T) {
 
 func TestSubscriptions_AddOnlyReadsTheTokensOwnAuthors(t *testing.T) {
 	fixture := newSubscriptionsFixture()
-	fixture.authorStore.seed("0123456789abcdef0123456789abcdef", seedAuthorIDs(domain.MaxAuthorSubscriptionsPerToken)...)
+	fixture.authorStore.seed(otherTokenID, seedAuthorIDs(domain.MaxAuthorSubscriptionsPerToken)...)
 	fixture.directory.know("carol-nick", followedCarol)
 
 	listed, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"carol-nick"}})
@@ -888,7 +889,7 @@ func TestSubscriptions_AddMoreThanFiftyAuthorsCallsNoHost(t *testing.T) {
 
 			require.ErrorIs(t, err, testCase.wantErr)
 			if testCase.wantErr != nil {
-				assert.Contains(t, err.Error(), "too many author subscriptions")
+				assert.EqualError(t, err, "feed: too many author subscriptions")
 				assert.Empty(t, fixture.authorStore.addCalls)
 			}
 			assert.Len(t, source.findByIDCalls, testCase.wantHostCalls)
@@ -938,4 +939,15 @@ func TestSubscriptions_AddDeadlineDuringResolveWritesNothing(t *testing.T) {
 	logs := fixture.logs.String()
 	assert.NotContains(t, logs, "feed author not verified")
 	assert.NotContains(t, logs, "feed author directory unavailable", "a deadline is not logged as a host failure")
+}
+
+func TestSubscriptions_AddRepositoriesOnlyLeavesTheAuthorsAlone(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}})
+
+	require.NoError(t, err)
+	assert.Zero(t, fixture.directory.resolveAllCalls, "a repository-only request asks no directory")
+	assert.Empty(t, fixture.authorStore.addCalls)
+	assert.NotContains(t, fixture.logs.String(), "feed author")
 }

@@ -342,9 +342,10 @@ func (store *fakeAuthorSubscriptionStore) Delete(_ context.Context, token string
 }
 
 type fakeAuthorDirectory struct {
-	lookups      map[string]domain.AuthorLookup
-	resolveErr   error
-	resolveCalls []string
+	lookups         map[string]domain.AuthorLookup
+	resolveErr      error
+	resolveCalls    []string
+	resolveAllCalls int
 }
 
 func (directory *fakeAuthorDirectory) know(typed string, authors ...domain.Author) {
@@ -367,6 +368,7 @@ func (directory *fakeAuthorDirectory) Resolve(_ context.Context, value string) (
 }
 
 func (directory *fakeAuthorDirectory) ResolveAll(ctx context.Context, values []string) ([]domain.AuthorLookup, error) {
+	directory.resolveAllCalls++
 	lookups := make([]domain.AuthorLookup, 0, len(values))
 	for _, value := range values {
 		lookup, err := directory.Resolve(ctx, value)
