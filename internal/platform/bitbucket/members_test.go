@@ -49,8 +49,11 @@ func TestListWorkspaceMembers_StopsAtThePageCap(t *testing.T) {
 	var requests atomic.Int32
 	var baseURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		_, _ = io.WriteString(w, `{"values":[`+memberJSON+`],"next":"`+baseURL+`/workspaces/acme/members?page=more"}`)
+		next := `,"next":"` + baseURL + `/workspaces/acme/members?page=more"`
+		if requests.Add(1) > bitbucket.MaxMemberPages+5 {
+			next = ""
+		}
+		_, _ = io.WriteString(w, `{"values":[`+memberJSON+`]`+next+`}`)
 	}))
 	defer server.Close()
 	baseURL = server.URL
@@ -220,19 +223,21 @@ func TestFindWorkspaceMembersByEmail_ForbiddenIsAPIError(t *testing.T) {
 
 func TestFindWorkspaceMembersByEmail_RefusesQueryCharacters(t *testing.T) {
 	testCases := []struct {
-		name  string
-		email string
+		name         string
+		email        string
+		wantFragment string
 	}{
-		{name: "double quote", email: `a"b@x.y`},
-		{name: "closing bracket", email: `a)b@x.y`},
-		{name: "opening bracket", email: `a(b@x.y`},
-		{name: "backslash", email: `a\b@x.y`},
-		{name: "space", email: `a b@x.y`},
-		{name: "tab", email: "a\tb@x.y"},
-		{name: "newline", email: "a\nb@x.y"},
-		{name: "control character", email: "a\x00b@x.y"},
-		{name: "empty", email: ""},
-		{name: "filter injection", email: `a@x.y") OR user.email != ("`},
+		{name: "double quote", email: `a"b@x.y`, wantFragment: `'"' at position 1`},
+		{name: "closing bracket", email: `a)b@x.y`, wantFragment: `')' at position 1`},
+		{name: "opening bracket", email: `a(b@x.y`, wantFragment: `'(' at position 1`},
+		{name: "backslash", email: `a\b@x.y`, wantFragment: `'\\' at position 1`},
+		{name: "space", email: `a b@x.y`, wantFragment: `' ' at position 1`},
+		{name: "tab", email: "a\tb@x.y", wantFragment: `'\t' at position 1`},
+		{name: "newline", email: "a\nb@x.y", wantFragment: `'\n' at position 1`},
+		{name: "control character", email: "a\x00b@x.y", wantFragment: `'\x00' at position 1`},
+		{name: "empty", email: "", wantFragment: "the email is empty"},
+		{name: "filter injection", email: `a@x.y") OR user.email != ("`, wantFragment: `'"' at position 5`},
+		{name: "after a multi-byte character", email: `é"b@x.y`, wantFragment: `'"' at position 2`},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -244,6 +249,7 @@ func TestFindWorkspaceMembersByEmail_RefusesQueryCharacters(t *testing.T) {
 			require.ErrorIs(t, err, bitbucket.ErrInvalidEmail)
 			assert.Nil(t, got)
 			assert.Zero(t, requests.Load(), "a refused email must not reach the server")
+			assert.Contains(t, err.Error(), testCase.wantFragment, "the error names the character and its byte offset")
 			assert.NotContains(t, err.Error(), "x.y", "the email must not appear in error text")
 		})
 	}

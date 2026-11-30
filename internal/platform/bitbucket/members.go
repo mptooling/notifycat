@@ -14,7 +14,7 @@ const (
 	MemberPageLen = 100
 	// MaxMemberPages bounds how many pages ListWorkspaceMembers reads.
 	MaxMemberPages = 50
-	// memberPageMaxRespMiB leaves room for a full page of members with their link blocks.
+	// memberPageMaxRespMiB allows about 40 KiB for each of the MemberPageLen entries of a page.
 	memberPageMaxRespMiB = 4
 )
 
@@ -80,7 +80,7 @@ func (c *Client) GetUser(ctx context.Context, selectedUser string) (Member, erro
 }
 
 // FindWorkspaceMembersByEmail asks Bitbucket for the workspace members with the
-// given email. Bitbucket applies the filter only for an admin, an integration or
+// given email. It reads the first page only. Bitbucket applies the filter only for an admin, an integration or
 // a workspace token.
 func (c *Client) FindWorkspaceMembersByEmail(ctx context.Context, workspace, email string) ([]Member, error) {
 	const method = "find-workspace-members-by-email"
@@ -98,7 +98,7 @@ func (c *Client) FindWorkspaceMembersByEmail(ctx context.Context, workspace, ema
 
 func validateFilterEmail(email string) error {
 	if email == "" {
-		return fmt.Errorf("%w: the email is empty", ErrInvalidEmail)
+		return fmt.Errorf("bitbucket: the email is empty, so it cannot go in the members filter: %w", ErrInvalidEmail)
 	}
 	for position, character := range email {
 		if character == '"' || character == '(' || character == ')' || character == '\\' ||
