@@ -6,7 +6,7 @@ The API serves PR metadata only: title, description, link, branch names, author 
 
 This is for peer review. Engineers review their own PRs in their own pipelines.
 
-A token follows repositories, authors, or both. A repository subscription gives every PR of that repository. An author subscription gives the PRs of one person in every mapped repository. [Follow your peers](#follow-your-peers) has the steps.
+A token follows repositories, authors, or both. A repository subscription gives every PR of that repository. An author subscription gives the PRs of one person in every mapped repository, except where a party rule holds the PR. [Follow your peers](#follow-your-peers) has the steps.
 
 ## Turn it on
 
@@ -33,7 +33,7 @@ Author subscriptions work with `git_provider: bitbucket`. Notifycat reads the me
 
 Notifycat keeps each member list in memory. It stores only the account IDs of the people that tokens follow. It never stores a name, a nickname, or an email.
 
-Without `BITBUCKET_TOKEN`, repository subscriptions work as before. A name or an email then gives `503`. A subscription by account ID still works, and notifycat stores the ID without a check.
+Without `BITBUCKET_TOKEN`, repository subscriptions work as before. A name, an email, a `{uuid}`, and `GET /api/v1/authors` then give `503`. A plain account ID still works, and notifycat stores the ID without a check.
 
 With `git_provider: github`, `GET /api/v1/authors` gives `503`. A name or an email also gives `503`. You can follow a numeric GitHub user ID, and notifycat stores it without a check.
 
@@ -94,7 +94,9 @@ Poll every minute or slower.
 
 ## Follow your peers
 
-Follow an author to get the open PRs of that person in every mapped repository. You need no repository subscription. This works with Bitbucket. For GitHub, see [Turn on author subscriptions](#turn-on-author-subscriptions).
+Follow an author to get the open PRs of that person in every mapped repository, except where a party rule holds the PR. You need no repository subscription. This works with Bitbucket. For GitHub, see [Turn on author subscriptions](#turn-on-author-subscriptions).
+
+These steps use `NOTIFYCAT_URL` and `NOTIFYCAT_TOKEN` from [Set up the agent](#set-up-the-agent).
 
 1. Find the person. Search with a part of the nickname or the name:
 
@@ -128,8 +130,15 @@ Follow an author to get the open PRs of that person in every mapped repository. 
     }
     ```
 
-3. Fetch new pull requests, as in [Set up the agent](#set-up-the-agent). The PRs of your authors arrive with the PRs of your repositories.
-4. To stop, delete the subscription with its `id`:
+3. Fetch new pull requests. The PRs of your authors arrive with the PRs of your repositories:
+
+    ```sh
+    curl --fail-with-body -sS -H @- "$NOTIFYCAT_URL/api/v1/subs/prs" <<<"Authorization: Bearer $NOTIFYCAT_TOKEN"
+    ```
+
+    The answer is `{"pull_requests":[...]}`, as in [Get pull requests](#get-pull-requests). The list can be empty at first. Notifycat lists only the PRs that a webhook recorded after you turned the feed on. See [What notifycat records](#what-notifycat-records).
+
+4. To stop, delete the author subscription. Use the `id` of the subscription, such as `3`. Do not use `author_id`:
 
     ```sh
     curl --fail-with-body -sS -X DELETE -H @- "$NOTIFYCAT_URL/api/v1/subs/authors/3" <<<"Authorization: Bearer $NOTIFYCAT_TOKEN"
@@ -188,7 +197,7 @@ Add `authors` to the body of `POST /api/v1/subs`. Send it alone or with `reposit
 - Notifycat keeps the authors you already follow. Values for the same person count once.
 - A request with one error adds nothing, also not the repositories of the same request.
 - An author subscription has no type. `PATCH /api/v1/subs` changes repository subscriptions only and has no `authors` field.
-- You get the PRs of a followed author in every repository in your `mappings:`. See [Delivery rules](#delivery-rules).
+- You get the PRs of a followed author in every repository in your `mappings:`, except where a party rule holds the PR. See [Delivery rules](#delivery-rules).
 
 Notifycat reads a value in this order:
 
@@ -208,13 +217,13 @@ Notifycat reads a value in this order:
 
 Bitbucket applies the email filter only for some credentials. They are a workspace admin, an integration, and a workspace access token. The server credential is `BITBUCKET_TOKEN`. Notifycat checks that Bitbucket applied the filter. If it did not, the email gives `unknown_author`.
 
-Any agent token can use this lookup, because the server credential makes the call. See [Security](security.md#author-directory-and-personal-data). An email with a space, a quote, a parenthesis, or a backslash gives `unknown_author`.
+Any agent token can use this lookup, because the server credential makes the call. See [Security](security.md#author-directory-and-personal-data). An email with a space or a control character, a quote, a parenthesis, or a backslash gives `unknown_author`.
 
 #### Account IDs without a check
 
 When Bitbucket fails to answer, notifycat stores an account ID without a check. It logs `feed author not verified`. Notifycat compares IDs letter by letter. Type the ID as Bitbucket shows it. Notifycat stores an ID in another letter case as typed when Bitbucket is down, and the ID never matches a PR. To fix it, delete the subscription and follow the person again when Bitbucket answers.
 
-#### Limits
+#### Author limits
 
 | Limit | Value | What happens, and what you do |
 | --- | --- | --- |
@@ -237,9 +246,9 @@ An author in the answer has `nickname` and `name` only when the member list in m
 | `400 unknown_author` | No person matches. The body lists the typed values in `authors`. | Check the spelling. Search with `GET /api/v1/authors?q=`. For a new member or an outside contributor, use the account ID. |
 | `400 unknown_author` for an email | No member has that email. Or the server credential cannot look up emails. | Follow the person by nickname or account ID. Ask your operator about the [email lookup](#email-lookup). |
 | `400 ambiguous_author` | A value matches more than one person. | Send the `id` of the person you mean, from `candidates`. |
-| `400 too_many_subscriptions` | You sent more than 50 values, or you would follow more than 200 authors. | See [Limits](#limits). |
+| `400 too_many_subscriptions` | You sent more than 50 values, or you would follow more than 200 authors. | See [Author limits](#author-limits). |
 | `400 invalid_body` | The body has no repositories and no authors, or it is not valid. | Send a list in `authors`, `repositories`, or both. |
-| `503 author_directory_unavailable` | Bitbucket did not answer for a name or an email. | Wait one minute and call again. Meanwhile follow the person by account ID. Operators: see [Troubleshooting](troubleshooting.md#author-subscriptions-fail). |
+| `503 author_directory_unavailable` | Bitbucket did not answer in time, or at all, for a name, an email, or a `{uuid}`. Without `BITBUCKET_TOKEN` it always answers this way. | Wait one minute and call again. Meanwhile follow the person by account ID. Operators: see [Troubleshooting](troubleshooting.md#author-subscriptions-fail). |
 
 The body of `unknown_author` lists the values as you typed them, sorted:
 
@@ -269,7 +278,7 @@ If one request has an unknown value and an ambiguous value, you get `unknown_aut
 The author lookups of one request share a budget of 10 seconds. Notifycat reads up to four workspaces at the same time.
 
 - `GET /api/v1/authors` gives the members of the workspaces that answered. It also gives the old lists in memory. It gives `503` only when no list is available.
-- A name or an email gives `503` when a workspace that may have the person did not answer. For a name that is not in the list, a list cut at 5,000 members counts as not answered.
+- A name, an email, or a `{uuid}` gives `503` when Bitbucket did not answer. For a name or an email, this applies when a workspace that may have the person did not answer. For a name that is not in the list, a list cut at 5,000 members counts as not answered.
 - An account ID gives no `503` when Bitbucket answers with an error. Notifycat stores the ID without a check.
 - A slow member read can continue for up to one minute after your call ends. A second call a minute later can work.
 - Notifycat tries a failed read again after one minute. It serves the old list in the meantime.
@@ -405,7 +414,7 @@ A path that is not a feed route gets the plain-text 404 or 405 of the Go HTTP se
 - When a PR is closed, merged, or turned into a draft, notifycat forgets it. If it is reopened or marked ready later, it counts as new and your token receives it again.
 - New commits on a PR do not send it again. Use `?since=` to read a PR again.
 - A draft PR is never delivered.
-- A token that follows an author gets the open PRs of that author in every repository in your `mappings:`. It needs no subscription to the repository.
+- A token that follows an author gets the open PRs of that author in every repository in your `mappings:`, except as the next rule says. It needs no subscription to the repository.
 - A PR that a repository subscription and an author subscription both match reaches the token once.
 - On a repository where your token is in a party, the party rule also decides the PRs of followed authors. The party can be direct or through a `*` party subscription. In every other repository, followed authors' PRs arrive like solo PRs.
 - `?since=` re-reads and records nothing.
@@ -527,7 +536,7 @@ The agent needs a credential for your git host. That is separate from the notify
 - 200 repository subscriptions and 200 author subscriptions per token.
 - 50 authors in one `POST`.
 - 16 KiB request body.
-- Author lookups share a budget of 10 seconds for each request. See [Limits](#limits).
+- Author lookups share a budget of 10 seconds for each request. See [Author limits](#author-limits).
 - Notifycat reads at most 5,000 members of each workspace.
 - Author subscriptions work with Bitbucket. With GitHub, you can follow only a numeric user ID, and `GET /api/v1/authors` gives `503`.
 - Notifycat misses PRs whose webhooks arrived while it was down.

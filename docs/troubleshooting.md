@@ -193,7 +193,7 @@ A tech lead follows people through the agent API, and a call fails or shows no n
 | `400 unknown_author` for a name | The person is not in the member list in memory. Search with `GET /api/v1/authors?q=`. A new member shows up after `agent_api.author_cache_ttl`. Use the account ID until then. |
 | `400 unknown_author` for an email | The server credential cannot look up emails. Go to [Email lookup does not work](#email-lookup-does-not-work). |
 | Followed authors have no `nickname` or `name` | Notifycat has not read the member list yet, or the person is not a workspace member. Call `GET /api/v1/authors` once. |
-| PRs of a followed author do not arrive | Three causes are common. The repository is outside `mappings:`. A party rule holds the PR. The account ID has the wrong letter case. See [A followed author sends no PRs](#a-followed-author-sends-no-prs). |
+| PRs of a followed author do not arrive | Common causes are a repository outside `mappings:`, a party rule, a PR that is a draft or was open before the feed was on, and an account ID in the wrong letter case. See [A followed author sends no PRs](#a-followed-author-sends-no-prs). |
 
 For `503`, find the `reason` in the log line and do the fix:
 
@@ -208,7 +208,11 @@ For `503`, find the `reason` in the log line and do the fix:
 
 Run `notifycat-doctor` to check the read for every workspace. See [Agent API checks](doctor.md#agent-api-checks).
 
-A `503` can also come with no log line. The 10-second budget of the request ended before Bitbucket answered. A slow read can continue for up to one minute, so a second call a minute later can work.
+A `503` can also come with no new log line. Three causes are possible:
+
+- The 10-second budget of the request ended before Bitbucket answered. A slow read can continue for up to one minute, so a second call a minute later can work.
+- A read failed less than one minute ago. Notifycat does not try again in that time and logs nothing new.
+- A name is not in a member list that notifycat cut at 5,000 members. Notifycat logs nothing for this. Compare the member count of the workspace with 5,000. If it is higher, follow the person by account ID.
 
 ### Email lookup does not work
 
@@ -220,6 +224,7 @@ Bitbucket applies the email filter only when `BITBUCKET_TOKEN` is a workspace ad
 2. Check for a party. In a repository where the token is in a party, the party rule decides. See [Review as a party](agent-api.md#review-as-a-party).
 3. Check the account ID. Compare `author_id` in `GET /api/v1/subs` with the `id` that `GET /api/v1/authors?q=<nickname>` gives. They must match letter by letter.
 4. If the IDs differ in letter case, look for `feed author not verified` in the log. Delete the subscription and follow the person again.
+5. Check the PR. Notifycat never lists a draft PR. It lists a PR that was open before the feed was on only after its next event. See [What notifycat records](agent-api.md#what-notifycat-records).
 
 ## Verify the whole path
 

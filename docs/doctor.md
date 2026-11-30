@@ -27,8 +27,8 @@ Exit code is `0` when every check passes (neither `SKIP` nor `WARN` counts as a 
 | `mappings` | `file` | Loads the YAML via the same parser the server uses. Surfaces schema errors and missing files. |
 | `mappings` | `entries` | Number of parsed entries (`0` is allowed — the server boots and routes nothing). |
 | `mappings` | `path routing` | Only when some tier uses [per-path routing](monorepo.md). `OK` when the read token (`GITHUB_TOKEN` / `BITBUCKET_TOKEN`) is set (path rules active); `SKIP` when it is unset (rules inert — PRs route to the repository tier). |
-| `agent api` | `author directory` | Only when `agent_api.enabled` is `true`. See [Agent API checks](#agent-api-checks). |
 | `owner/repo` | `mapping` / `channel-format` / `slack-auth` / `slack-channel` / `webhook` | Only when a positional argument is given. Delegates to `internal/validation` — same checks `notifycat-config validate owner/repo` runs. A per-path channel adds its own `slack-channel <id>` membership check. `webhook` is advisory: it reports `WARN`, not `FAIL`. |
+| `agent api` | `author directory` | Printed last, only when `agent_api.enabled` is `true`. See [Agent API checks](#agent-api-checks). |
 
 ## Output format
 
@@ -62,15 +62,15 @@ With `agent_api.enabled: true`, the report ends with the `agent api` section:
 
 ## Agent API checks
 
-The `agent api` section appears only when `agent_api.enabled` is `true`. It has one check, `author directory`. The check tells you if [author subscriptions](agent-api.md#follow-your-peers) can read the members of your Bitbucket workspaces. It reads one member page for each workspace in your `mappings:`. It never fails the report. `SKIP` and `WARN` do not change the exit code.
+The `agent api` section appears only when `agent_api.enabled` is `true`. It has one check, `author directory`. The doctor prints this section last. The check tells you if [author subscriptions](agent-api.md#follow-your-peers) can read the members of your Bitbucket workspaces. It reads one member page for each workspace in your `mappings:`. It never fails the report. `SKIP` and `WARN` do not change the exit code.
 
 | Result | Detail | Meaning |
 | --- | --- | --- |
 | `OK` | `N workspaces readable` | Notifycat can read the members of every mapped workspace. |
-| `SKIP` | `BITBUCKET_TOKEN not set` | No read token. Names and emails give `503`. Account IDs still work. |
+| `SKIP` | `BITBUCKET_TOKEN not set` | No read token. Names, emails, and `{uuid}` values give `503`. Plain account IDs still work. |
 | `SKIP` | `not supported for GitHub yet` | `git_provider` is `github`. |
 | `SKIP` | `no mapped workspaces` | `mappings:` has no repository. |
-| `WARN` | `<workspace>: <reason> (<status>)` | Notifycat cannot read the members of that workspace. A line lists each failing workspace. |
+| `WARN` | `<workspace>: <reason> (<status>)` | Notifycat cannot read the members of that workspace. A line lists each failing workspace. The status is missing when Bitbucket gave no answer. |
 
 For a `WARN`, find the reason in this table:
 
@@ -79,9 +79,9 @@ For a `WARN`, find the reason in this table:
 | `unauthorized (401)` | The auth scheme does not match the token type. See [Bitbucket API 401](troubleshooting.md#bitbucket-api-401). |
 | `forbidden (403)` | The token cannot read the members. Check the scope `read:workspace:bitbucket`. See [Bitbucket scopes](bitbucket-webhook.md#author-subscriptions-agent-api). |
 | `not_found (404)` | The workspace does not exist or the token cannot see it. Check the workspace name in `mappings:`. |
-| `request_failed` | Bitbucket or the network failed. Run the doctor again. Look for the status in the detail. |
+| `request_failed` | Bitbucket or the network failed. Run the doctor again. The detail has the status when Bitbucket answered. |
 
-The check does not test the email filter. See [Email lookup](agent-api.md#email-lookup).
+The check does not test the email filter. See [Email lookup](agent-api.md#email-lookup). It also does not test the users route, so `OK` does not prove the scope `read:user:bitbucket`.
 
 ## Production-safe usage
 

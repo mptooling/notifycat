@@ -118,9 +118,9 @@ With the [agent API](agent-api.md#turn-on-author-subscriptions) on, the server u
 2. Restart notifycat.
 3. Run `notifycat-doctor`. The [`agent api` section](doctor.md#agent-api-checks) shows whether notifycat can read the members of each workspace.
 
-The first scope lets notifycat read the member list of each workspace. The second lets it check an account ID or a `{uuid}` that a user types. Notifycat tested the members read with a scoped API token and Basic auth (email and token). It did not test the users read against the live Bitbucket host. It did not test repository access tokens and workspace access tokens for either route. If the doctor shows `forbidden`, check these scopes. You can also use a scoped API token, which is the tested setup.
+The first scope lets notifycat read the member list of each workspace. The second lets it check an account ID or a `{uuid}` that a user types. The tested setup is a scoped API token with Basic auth (email and token), for the members read. Notifycat did not test the users read against the live Bitbucket host. It did not test repository access tokens and workspace access tokens for either route. If the doctor shows `forbidden`, check these scopes.
 
-The email lookup needs more. Bitbucket applies the email filter only when the credential is a workspace admin, an integration, or a workspace access token. With another credential, a subscription by email gives `unknown_author`. Subscriptions by nickname, name, and account ID do not need it.
+The email lookup needs more. Bitbucket applies the email filter only when the credential is a workspace admin, an integration, or a workspace access token. With a scoped API token, the user of the token must be a workspace admin. With another credential, a subscription by email gives `unknown_author`. Subscriptions by nickname, name, and account ID do not need it.
 
 ### App passwords — not supported
 

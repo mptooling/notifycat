@@ -10,7 +10,7 @@ Run through this before you point a production webhook at Notifycat:
   [File permissions](#file-permissions) to confirm or fix an existing install.
 - [ ] `GITHUB_WEBHOOK_SECRET` (GitHub) or `BITBUCKET_WEBHOOK_SECRET` (Bitbucket) was [generated with `openssl rand -base64 32`](#generating-the-webhook-secret) and is set to the **same** value in `.env` and in the webhook settings. Only the secret for your active `git_provider` is required.
 - [ ] Unless you use per-path routing, party path rules, or author subscriptions of the agent API, the running server has **no** read token configured — it needs only the webhook secret to verify deliveries.
-- [ ] If you set the optional `GITHUB_TOKEN` or `BITBUCKET_TOKEN`, it is read-only (fine-grained scopes for webhook config reads and PR file lists only), not a write-scoped token.
+- [ ] If you set the optional `GITHUB_TOKEN` or `BITBUCKET_TOKEN`, it is read-only (fine-grained scopes for webhook config reads, PR file lists, and, for author subscriptions, workspace member reads), not a write-scoped token.
 - [ ] The Slack bot has only the [documented scopes](slack-app.md#bot-scopes) — nothing broader.
 - [ ] Public traffic terminates TLS in front of Notifycat (the Compose install does this with Caddy); the server itself
   speaks plain HTTP only on the internal network.
@@ -32,13 +32,13 @@ It deliberately never requires org-admin access, write-scoped tokens, a GitHub A
 
 ### The optional read-only tokens
 
-By default neither `GITHUB_TOKEN` nor `BITBUCKET_TOKEN` is used by the server. They are read by `notifycat-config validate` (and the doctor) to query webhook configuration and confirm the expected PR events are subscribed. Without them those checks are skipped and everything else works.
+The server needs neither `GITHUB_TOKEN` nor `BITBUCKET_TOKEN` to run. `notifycat-config validate` (and the doctor) read them to query webhook configuration and confirm the expected PR events are subscribed. Without them those checks are skipped and everything else works.
 
-At runtime, the server uses either token only for **[path rules](monorepo.md)**. It reads each PR's changed files for two uses. Per-path routing picks the path channel. The party path rules of the agent API pick the party cap and timer. Without a token, path rules are inert. PRs route to the repository tier, and a party uses the repository values.
+At runtime, the server uses either token for **[path rules](monorepo.md)**, when a tier uses them. It reads each PR's changed files for two uses. Per-path routing picks the path channel. The party path rules of the agent API pick the party cap and timer. Without a token, path rules are inert. PRs route to the repository tier, and a party uses the repository values.
 
 With the agent API on and `git_provider: bitbucket`, the server also uses `BITBUCKET_TOKEN` to read the members of your mapped workspaces. This is for [author subscriptions](#author-directory-and-personal-data). The read needs the scopes `read:workspace:bitbucket` and `read:user:bitbucket` on a scoped API token.
 
-For GitHub: a fine-grained token with **Webhooks: Read** is enough for validation; add **Pull requests: Read** for per-path routing and for party path rules. See [GitHub webhook setup](github-webhook.md#security-notes) for details. For Bitbucket: an access token with `repository` + `pullrequest` + `webhook` scopes covers both uses; a scoped Atlassian API token with the equivalent `read:*:bitbucket` scopes works too. See [Bitbucket webhook setup](bitbucket-webhook.md#access-token-scopes) for the full options including the Free-plan Basic-auth path.
+For GitHub: a fine-grained token with **Webhooks: Read** is enough for validation; add **Pull requests: Read** for per-path routing and for party path rules. See [GitHub webhook setup](github-webhook.md#security-notes) for details. For Bitbucket: an access token with `repository` + `pullrequest` + `webhook` scopes covers validation and path rules. A scoped Atlassian API token with the equivalent `read:*:bitbucket` scopes works too. Author subscriptions also need `read:workspace:bitbucket` and `read:user:bitbucket` on a scoped API token. See [Bitbucket webhook setup](bitbucket-webhook.md#access-token-scopes) for the full options including the Free-plan Basic-auth path.
 
 ## Generating the webhook secret
 
