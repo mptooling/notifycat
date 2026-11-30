@@ -199,16 +199,16 @@ For `503`, find the `reason` in the log line and do the fix:
 
 | `reason` | Cause | Fix |
 | --- | --- | --- |
-| `no_token` | `BITBUCKET_TOKEN` is not set. | Set it with the scope `read:workspace:bitbucket`. See [Bitbucket scopes](bitbucket-webhook.md#author-subscriptions-agent-api). |
+| `no_token` | `BITBUCKET_TOKEN` is not set. | Set it with the scopes `read:workspace:bitbucket` and `read:user:bitbucket`. See [Bitbucket scopes](bitbucket-webhook.md#author-subscriptions-agent-api). |
 | `unauthorized` | The auth scheme does not match the token type. | See [Bitbucket API 401](#bitbucket-api-401). |
-| `forbidden` | The token cannot read the members of the workspace in `organization`. | Add the scope `read:workspace:bitbucket`. Use a scoped API token if an access token stays `forbidden`. |
+| `forbidden` | The token cannot read the members of the workspace in `organization`. | Check the scope `read:workspace:bitbucket`. Notifycat did not test access tokens for this route. A scoped API token is the tested setup. |
 | `not_found` | The workspace does not exist, or the token cannot see it. | Check the workspace name in `mappings:`. |
 | `request_failed` | The network or Bitbucket failed, or the answer was slow. | Wait one minute and call again. Notifycat tries again by itself after one minute. |
 | `not_supported` | `git_provider` is `github`. | Follow a numeric GitHub user ID instead of a name. |
 
 Run `notifycat-doctor` to check the read for every workspace. See [Agent API checks](doctor.md#agent-api-checks).
 
-A `503` can also come with no log line. The 10-second budget of the request ended before Bitbucket answered. A second call a minute later often works, because the read continues in the background.
+A `503` can also come with no log line. The 10-second budget of the request ended before Bitbucket answered. A slow read can continue for up to one minute, so a second call a minute later can work.
 
 ### Email lookup does not work
 

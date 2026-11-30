@@ -36,7 +36,7 @@ By default neither `GITHUB_TOKEN` nor `BITBUCKET_TOKEN` is used by the server. T
 
 At runtime, the server uses either token only for **[path rules](monorepo.md)**. It reads each PR's changed files for two uses. Per-path routing picks the path channel. The party path rules of the agent API pick the party cap and timer. Without a token, path rules are inert. PRs route to the repository tier, and a party uses the repository values.
 
-With the agent API on and `git_provider: bitbucket`, the server also uses `BITBUCKET_TOKEN` to read the members of your mapped workspaces. This is for [author subscriptions](#author-directory-and-personal-data). The read needs the scope `read:workspace:bitbucket` on a scoped API token.
+With the agent API on and `git_provider: bitbucket`, the server also uses `BITBUCKET_TOKEN` to read the members of your mapped workspaces. This is for [author subscriptions](#author-directory-and-personal-data). The read needs the scopes `read:workspace:bitbucket` and `read:user:bitbucket` on a scoped API token.
 
 For GitHub: a fine-grained token with **Webhooks: Read** is enough for validation; add **Pull requests: Read** for per-path routing and for party path rules. See [GitHub webhook setup](github-webhook.md#security-notes) for details. For Bitbucket: an access token with `repository` + `pullrequest` + `webhook` scopes covers both uses; a scoped Atlassian API token with the equivalent `read:*:bitbucket` scopes works too. See [Bitbucket webhook setup](bitbucket-webhook.md#access-token-scopes) for the full options including the Free-plan Basic-auth path.
 

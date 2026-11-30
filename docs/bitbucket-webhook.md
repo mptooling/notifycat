@@ -87,7 +87,8 @@ If your plan does not support repository access tokens, use a scoped Atlassian A
 | `read:repository:bitbucket` | Read repository metadata and changed files. |
 | `read:pullrequest:bitbucket` | Read PR details. |
 | `read:webhook:bitbucket` | Read webhook configuration. |
-| `read:workspace:bitbucket` | Read the workspace members, for [author subscriptions](#author-subscriptions-agent-api). Add it only when the agent API is on. |
+| `read:workspace:bitbucket` | Read the member list of a workspace, for [author subscriptions](#author-subscriptions-agent-api). Add it only when the agent API is on. |
+| `read:user:bitbucket` | Check an account ID or a `{uuid}` with the Bitbucket users route, for author subscriptions. Add it only when the agent API is on. |
 
 Scoped API tokens have a maximum lifetime of **365 days**. Set both variables in `.env`:
 
@@ -113,11 +114,11 @@ When `BITBUCKET_AUTH_EMAIL` is set, the client sends HTTP Basic `email:token` in
 
 With the [agent API](agent-api.md#turn-on-author-subscriptions) on, the server uses `BITBUCKET_TOKEN` for one more job. It reads the member list of each workspace in your `mappings:`. Tokens use the list to find and follow authors.
 
-1. Add the scope `read:workspace:bitbucket` to a scoped API token. Use the Basic-auth setup from the previous section.
+1. Add the scopes `read:workspace:bitbucket` and `read:user:bitbucket` to a scoped API token. Use the Basic-auth setup from the previous section.
 2. Restart notifycat.
 3. Run `notifycat-doctor`. The [`agent api` section](doctor.md#agent-api-checks) shows whether notifycat can read the members of each workspace.
 
-Notifycat tested this read with the scoped API token. It did not test repository access tokens and workspace access tokens. If the doctor reports `forbidden` for an access token, use the scoped API token with the scope above.
+The first scope lets notifycat read the member list of each workspace. The second lets it check an account ID or a `{uuid}` that a user types. Notifycat tested the members read with a scoped API token and Basic auth (email and token). It did not test the users read against the live Bitbucket host. It did not test repository access tokens and workspace access tokens for either route. If the doctor shows `forbidden`, check these scopes. You can also use a scoped API token, which is the tested setup.
 
 The email lookup needs more. Bitbucket applies the email filter only when the credential is a workspace admin, an integration, or a workspace access token. With another credential, a subscription by email gives `unknown_author`. Subscriptions by nickname, name, and account ID do not need it.
 

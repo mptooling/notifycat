@@ -77,7 +77,7 @@ For a `WARN`, find the reason in this table:
 | Reason | What you do |
 | --- | --- |
 | `unauthorized (401)` | The auth scheme does not match the token type. See [Bitbucket API 401](troubleshooting.md#bitbucket-api-401). |
-| `forbidden (403)` | The token cannot read the members. Add the scope `read:workspace:bitbucket`. See [Bitbucket scopes](bitbucket-webhook.md#author-subscriptions-agent-api). |
+| `forbidden (403)` | The token cannot read the members. Check the scope `read:workspace:bitbucket`. See [Bitbucket scopes](bitbucket-webhook.md#author-subscriptions-agent-api). |
 | `not_found (404)` | The workspace does not exist or the token cannot see it. Check the workspace name in `mappings:`. |
 | `request_failed` | Bitbucket or the network failed. Run the doctor again. Look for the status in the detail. |
 

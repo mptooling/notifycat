@@ -26,7 +26,7 @@ Serve the public API over HTTPS only. Your reverse proxy does this.
 
 Author subscriptions work with `git_provider: bitbucket`. Notifycat reads the member lists of your Bitbucket workspaces. A workspace is the first part of each repository name in your `mappings:`.
 
-1. Set `BITBUCKET_TOKEN` with the scope `read:workspace:bitbucket`. See [Bitbucket scopes](bitbucket-webhook.md#author-subscriptions-agent-api).
+1. Set `BITBUCKET_TOKEN` with the scopes `read:workspace:bitbucket` and `read:user:bitbucket`. See [Bitbucket scopes](bitbucket-webhook.md#author-subscriptions-agent-api).
 2. Optional: set [`agent_api.author_cache_ttl`](configuration.md#agent_api). The default is `1h`.
 3. Restart notifycat.
 4. Run `notifycat-doctor`. The `agent api` section shows `OK` for `author directory` when notifycat can read the members. See [Doctor](doctor.md#agent-api-checks).
@@ -271,7 +271,7 @@ The author lookups of one request share a budget of 10 seconds. Notifycat reads 
 - `GET /api/v1/authors` gives the members of the workspaces that answered. It also gives the old lists in memory. It gives `503` only when no list is available.
 - A name or an email gives `503` when a workspace that may have the person did not answer. For a name that is not in the list, a list cut at 5,000 members counts as not answered.
 - An account ID gives no `503` when Bitbucket answers with an error. Notifycat stores the ID without a check.
-- A read that is slow keeps running for up to one minute after your call ends. A second call a minute later often works.
+- A slow member read can continue for up to one minute after your call ends. A second call a minute later can work.
 - Notifycat tries a failed read again after one minute. It serves the old list in the meantime.
 
 ### Change the type
