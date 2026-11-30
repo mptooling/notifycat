@@ -276,10 +276,7 @@ func Load() (Config, error) {
 	if err := validateAgentAPI(cfg); err != nil {
 		return Config{}, err
 	}
-	if err := applyPartySettings(&cfg, fs); err != nil {
-		return Config{}, err
-	}
-	if err := applyAuthorCacheTTL(&cfg, fs); err != nil {
+	if err := applyAgentAPISettings(&cfg, fs); err != nil {
 		return Config{}, err
 	}
 	if cfg.MessageTTLDays <= 0 {
@@ -361,6 +358,13 @@ func trimSingleQuotes(value string) string {
 		return value[1 : len(value)-1]
 	}
 	return value
+}
+
+func applyAgentAPISettings(cfg *Config, fs fileSchema) error {
+	if err := applyPartySettings(cfg, fs); err != nil {
+		return err
+	}
+	return applyAuthorCacheTTL(cfg, fs)
 }
 
 func applyPartySettings(cfg *Config, fs fileSchema) error {
