@@ -82,7 +82,19 @@ func (source *BitbucketAuthorSource) FindByEmail(ctx context.Context, organizati
 	if len(members) != 1 {
 		return nil, nil
 	}
+	applied, err := source.filterApplied(ctx, organization)
+	if err != nil || !applied {
+		return nil, err
+	}
 	return authorsOf(members), nil
+}
+
+func (source *BitbucketAuthorSource) filterApplied(ctx context.Context, organization string) (bool, error) {
+	members, err := source.client.FindWorkspaceMembersByEmail(ctx, organization, domain.EmailFilterCheckAddress)
+	if err != nil {
+		return false, bitbucketSourceError(organization, err)
+	}
+	return len(members) == 0, nil
 }
 
 // IDForm implements domain.AuthorSource.

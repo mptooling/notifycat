@@ -38,6 +38,10 @@ const (
 	EmailSeparator                  = "@"
 )
 
+// EmailFilterCheckAddress is an address under the reserved .invalid domain that no member can have.
+// A members filter that returns anybody for it was not applied.
+const EmailFilterCheckAddress = "notifycat-filter-check@example.invalid"
+
 // AuthorRequestTimeout caps how long GET /api/v1/authors and POST /api/v1/subs wait for the author directory.
 const AuthorRequestTimeout = 10 * time.Second
 

@@ -239,17 +239,71 @@ func TestBitbucketAuthorSource_SkipsMembersWithoutAnAccountID(t *testing.T) {
 	})
 }
 
-func TestBitbucketAuthorSource_FindByEmail(t *testing.T) {
-	source, _ := newBitbucketSource(t, func(w http.ResponseWriter, r *http.Request) {
+func emailFilterHandler(t *testing.T, answers map[string]http.HandlerFunc) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/workspaces/acme/members", r.URL.Path)
-		assert.Equal(t, `user.email IN ("alice@example.com")`, r.URL.Query().Get("q"))
-		_, _ = io.WriteString(w, `{"values":[`+aliceMemberEntry+`]}`)
-	})
+		answer, known := answers[r.URL.Query().Get("q")]
+		if !assert.True(t, known, "an unexpected filter") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		answer(w, r)
+	}
+}
+
+func membersBody(entries string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"values":[`+entries+`]}`)
+	}
+}
+
+const (
+	aliceEmailFilter = `user.email IN ("alice@example.com")`
+	checkEmailFilter = `user.email IN ("` + domain.EmailFilterCheckAddress + `")`
+)
+
+func TestBitbucketAuthorSource_FindByEmailWithAnAppliedFilterAcceptsTheMember(t *testing.T) {
+	source, requests := newBitbucketSource(t, emailFilterHandler(t, map[string]http.HandlerFunc{
+		aliceEmailFilter: membersBody(aliceMemberEntry),
+		checkEmailFilter: membersBody(""),
+	}))
 
 	got, err := source.FindByEmail(context.Background(), "acme", "alice@example.com")
 
 	require.NoError(t, err)
 	assert.Equal(t, []domain.Author{{ID: aliceAccountID, Nickname: "alice", Name: "Alice A"}}, got)
+	assert.Equal(t, int32(2), requests.Load(), "one call for the email and one to prove the filter")
+}
+
+func TestBitbucketAuthorSource_FindByEmailInAOneMemberWorkspaceWithAnIgnoredFilterIsNoMatch(t *testing.T) {
+	source, requests := newBitbucketSource(t, emailFilterHandler(t, map[string]http.HandlerFunc{
+		aliceEmailFilter: membersBody(aliceMemberEntry),
+		checkEmailFilter: membersBody(aliceMemberEntry),
+	}))
+
+	got, err := source.FindByEmail(context.Background(), "acme", "alice@example.com")
+
+	require.NoError(t, err)
+	assert.Empty(t, got, "a filter that also matches an address that cannot exist was not applied")
+	assert.Equal(t, int32(2), requests.Load())
+}
+
+func TestBitbucketAuthorSource_FindByEmailWhenTheFilterCheckFailsIsAnError(t *testing.T) {
+	source, _ := newBitbucketSource(t, emailFilterHandler(t, map[string]http.HandlerFunc{
+		aliceEmailFilter: membersBody(aliceMemberEntry),
+		checkEmailFilter: statusHandler(http.StatusInternalServerError),
+	}))
+
+	got, err := source.FindByEmail(context.Background(), "acme", "alice@example.com")
+
+	var sourceErr *domain.AuthorSourceError
+	require.ErrorAs(t, err, &sourceErr)
+	assert.Equal(t, domain.AuthorSourceFailureRequestFailed, sourceErr.Reason)
+	assert.Equal(t, http.StatusInternalServerError, sourceErr.Status)
+	assert.Empty(t, got)
+	assert.NotContains(t, err.Error(), domain.EmailFilterCheckAddress)
+	assert.NotContains(t, err.Error(), "secret-body")
 }
 
 func TestBitbucketAuthorSource_FindByEmailWithNoMemberIsNoMatch(t *testing.T) {
