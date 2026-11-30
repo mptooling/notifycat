@@ -134,16 +134,41 @@ func (handler *subsHandler) change(w http.ResponseWriter, request *http.Request)
 	httpx.WriteJSON(w, http.StatusOK, handler.toListSubscriptionsResponse(subscriptions))
 }
 
+var subscriptionsErrorCodes = []struct {
+	err    error
+	status int
+	code   domain.ErrorCode
+}{
+	{err: domain.ErrNoRepositories, status: http.StatusBadRequest, code: domain.ErrorCodeInvalidBody},
+	{err: domain.ErrAuthorDirectoryUnavailable, status: http.StatusServiceUnavailable, code: domain.ErrorCodeAuthorDirectoryUnavailable},
+	{err: domain.ErrTooManyAuthorSubscriptions, status: http.StatusBadRequest, code: domain.ErrorCodeTooManySubscriptions},
+	{err: domain.ErrInvalidType, status: http.StatusBadRequest, code: domain.ErrorCodeInvalidType},
+	{err: domain.ErrTooManySubscriptions, status: http.StatusBadRequest, code: domain.ErrorCodeTooManySubscriptions},
+}
+
 func (handler *subsHandler) writeSubscriptionsError(w http.ResponseWriter, request *http.Request, err error) bool {
+	if err == nil {
+		return false
+	}
+	if writeTypedSubscriptionsError(w, err) {
+		return true
+	}
+	for _, mapping := range subscriptionsErrorCodes {
+		if errors.Is(err, mapping.err) {
+			httpx.WriteError(w, mapping.status, string(mapping.code))
+			return true
+		}
+	}
+	writeInternal(w, request, handler.logger, err)
+	return true
+}
+
+func writeTypedSubscriptionsError(w http.ResponseWriter, err error) bool {
 	var unknown *domain.UnknownRepositoriesError
 	var notSubscribed *domain.NotSubscribedError
 	var unknownAuthors *domain.UnknownAuthorsError
 	var ambiguousAuthors *domain.AmbiguousAuthorsError
 	switch {
-	case err == nil:
-		return false
-	case errors.Is(err, domain.ErrNoRepositories):
-		httpx.WriteError(w, http.StatusBadRequest, string(domain.ErrorCodeInvalidBody))
 	case errors.As(err, &unknown):
 		httpx.WriteJSON(w, http.StatusBadRequest, repositoriesErrorResponse{
 			Error:        string(domain.ErrorCodeUnknownRepository),
@@ -164,16 +189,8 @@ func (handler *subsHandler) writeSubscriptionsError(w http.ResponseWriter, reque
 			Error:   string(domain.ErrorCodeAmbiguousAuthor),
 			Matches: toAuthorMatchResponses(ambiguousAuthors.Matches),
 		})
-	case errors.Is(err, domain.ErrAuthorDirectoryUnavailable):
-		httpx.WriteError(w, http.StatusServiceUnavailable, string(domain.ErrorCodeAuthorDirectoryUnavailable))
-	case errors.Is(err, domain.ErrTooManyAuthorSubscriptions):
-		httpx.WriteError(w, http.StatusBadRequest, string(domain.ErrorCodeTooManySubscriptions))
-	case errors.Is(err, domain.ErrInvalidType):
-		httpx.WriteError(w, http.StatusBadRequest, string(domain.ErrorCodeInvalidType))
-	case errors.Is(err, domain.ErrTooManySubscriptions):
-		httpx.WriteError(w, http.StatusBadRequest, string(domain.ErrorCodeTooManySubscriptions))
 	default:
-		writeInternal(w, request, handler.logger, err)
+		return false
 	}
 	return true
 }
