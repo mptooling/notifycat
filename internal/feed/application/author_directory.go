@@ -69,7 +69,7 @@ func (directory *AuthorDirectory) List(ctx context.Context, query string) ([]dom
 	if len(organizations) == 0 {
 		return []domain.Author{}, nil
 	}
-	lists := directory.memberLists(ctx, organizations)
+	lists := directory.memberLists(ctx, organizations, true)
 	if lists.read == 0 {
 		return nil, domain.ErrAuthorDirectoryUnavailable
 	}
@@ -90,21 +90,25 @@ func (directory *AuthorDirectory) List(ctx context.Context, query string) ([]dom
 
 // Resolve implements domain.AuthorDirectory.
 func (directory *AuthorDirectory) Resolve(ctx context.Context, value string) (domain.AuthorLookup, error) {
-	value = strings.TrimSpace(value)
-	organizations := directory.organizations()
-	if value == "" || len(organizations) == 0 {
-		return domain.AuthorLookup{Value: value}, nil
+	lookups, err := directory.ResolveAll(ctx, []string{value})
+	if err != nil {
+		return domain.AuthorLookup{Value: strings.TrimSpace(value)}, err
 	}
-	switch directory.source.IDForm(value) {
-	case domain.AuthorIDFormStable:
-		return directory.resolveStableID(ctx, value), nil
-	case domain.AuthorIDFormAlias:
-		return directory.resolveAlias(ctx, value)
+	return lookups[0], nil
+}
+
+// ResolveAll implements domain.AuthorDirectory.
+func (directory *AuthorDirectory) ResolveAll(ctx context.Context, values []string) ([]domain.AuthorLookup, error) {
+	resolution := &authorResolution{directory: directory, organizations: directory.organizations()}
+	lookups := make([]domain.AuthorLookup, 0, len(values))
+	for _, value := range values {
+		lookup, err := resolution.resolve(ctx, strings.TrimSpace(value))
+		if err != nil {
+			return nil, err
+		}
+		lookups = append(lookups, lookup)
 	}
-	if strings.Contains(value, domain.EmailSeparator) {
-		return directory.resolveEmail(ctx, organizations, value)
-	}
-	return directory.resolveName(ctx, organizations, value)
+	return lookups, nil
 }
 
 // Cached implements domain.AuthorDirectory.
@@ -126,17 +130,52 @@ func (directory *AuthorDirectory) Cached(ids []string) map[string]domain.Author 
 	return cached
 }
 
-func (directory *AuthorDirectory) resolveStableID(ctx context.Context, id string) domain.AuthorLookup {
+type authorResolution struct {
+	directory     *AuthorDirectory
+	organizations []string
+	hostFailed    bool
+}
+
+func (resolution *authorResolution) resolve(ctx context.Context, value string) (domain.AuthorLookup, error) {
+	if value == "" || len(resolution.organizations) == 0 {
+		return domain.AuthorLookup{Value: value}, nil
+	}
+	switch resolution.directory.source.IDForm(value) {
+	case domain.AuthorIDFormStable:
+		return resolution.resolveStableID(ctx, value), nil
+	case domain.AuthorIDFormAlias:
+		return resolution.resolveAlias(ctx, value)
+	}
+	if strings.Contains(value, domain.EmailSeparator) {
+		return resolution.resolveEmail(ctx, value)
+	}
+	return resolution.resolveName(ctx, value)
+}
+
+func (resolution *authorResolution) recordHostFailure(ctx context.Context, organization string, err error) {
+	if reason, _ := sourceFailure(err); reason == domain.AuthorSourceFailureNotFound {
+		return
+	}
+	if !resolution.hostFailed {
+		resolution.directory.logUnavailable(ctx, organization, err)
+	}
+	resolution.hostFailed = true
+}
+
+func (resolution *authorResolution) resolveStableID(ctx context.Context, id string) domain.AuthorLookup {
 	lookup := domain.AuthorLookup{Value: id}
-	if cached, found := directory.Cached([]string{id})[id]; found {
+	if cached, found := resolution.directory.Cached([]string{id})[id]; found {
 		lookup.Matches, lookup.Verified = []domain.Author{cached}, true
 		return lookup
 	}
-	author, found, err := directory.source.FindByID(ctx, id)
+	if resolution.hostFailed {
+		lookup.Matches = []domain.Author{{ID: id}}
+		return lookup
+	}
+	author, found, err := resolution.directory.source.FindByID(ctx, id)
 	switch {
 	case err != nil:
-		reason, status := sourceFailure(err)
-		directory.logger.InfoContext(ctx, "feed author not verified", "author_id", id, "reason", string(reason), "status", status)
+		resolution.recordHostFailure(ctx, "", err)
 		lookup.Matches = []domain.Author{{ID: id}}
 	case found:
 		lookup.Matches, lookup.Verified = []domain.Author{author}, true
@@ -144,11 +183,14 @@ func (directory *AuthorDirectory) resolveStableID(ctx context.Context, id string
 	return lookup
 }
 
-func (directory *AuthorDirectory) resolveAlias(ctx context.Context, alias string) (domain.AuthorLookup, error) {
+func (resolution *authorResolution) resolveAlias(ctx context.Context, alias string) (domain.AuthorLookup, error) {
 	lookup := domain.AuthorLookup{Value: alias}
-	author, found, err := directory.source.FindByID(ctx, alias)
+	if resolution.hostFailed {
+		return lookup, domain.ErrAuthorDirectoryUnavailable
+	}
+	author, found, err := resolution.directory.source.FindByID(ctx, alias)
 	if err != nil {
-		directory.logUnavailable(ctx, "", err)
+		resolution.recordHostFailure(ctx, "", err)
 		return lookup, domain.ErrAuthorDirectoryUnavailable
 	}
 	if found {
@@ -157,15 +199,19 @@ func (directory *AuthorDirectory) resolveAlias(ctx context.Context, alias string
 	return lookup, nil
 }
 
-func (directory *AuthorDirectory) resolveEmail(ctx context.Context, organizations []string, email string) (domain.AuthorLookup, error) {
+func (resolution *authorResolution) resolveEmail(ctx context.Context, email string) (domain.AuthorLookup, error) {
 	lookup := domain.AuthorLookup{Value: email}
 	var matches []domain.Author
 	unanswered := false
-	for _, organization := range organizations {
-		found, err := directory.source.FindByEmail(ctx, organization, email)
+	for _, organization := range resolution.organizations {
+		if resolution.hostFailed {
+			unanswered = true
+			break
+		}
+		found, err := resolution.directory.source.FindByEmail(ctx, organization, email)
 		if err != nil {
 			if reason, _ := sourceFailure(err); reason != domain.AuthorSourceFailureForbidden {
-				directory.logUnavailable(ctx, organization, err)
+				resolution.recordHostFailure(ctx, organization, err)
 				unanswered = true
 			}
 			continue
@@ -180,9 +226,9 @@ func (directory *AuthorDirectory) resolveEmail(ctx context.Context, organization
 	return lookup, nil
 }
 
-func (directory *AuthorDirectory) resolveName(ctx context.Context, organizations []string, value string) (domain.AuthorLookup, error) {
+func (resolution *authorResolution) resolveName(ctx context.Context, value string) (domain.AuthorLookup, error) {
 	lookup := domain.AuthorLookup{Value: value}
-	lists := directory.memberLists(ctx, organizations)
+	lists := resolution.directory.memberLists(ctx, resolution.organizations, !resolution.hostFailed)
 	matches := matchingAuthors(lists.authors, value, func(author domain.Author) string { return author.Nickname })
 	if len(matches) == 0 {
 		matches = matchingAuthors(lists.authors, value, func(author domain.Author) string { return author.Name })
@@ -219,10 +265,10 @@ func (directory *AuthorDirectory) organizations() []string {
 	return slices.Compact(organizations)
 }
 
-func (directory *AuthorDirectory) memberLists(ctx context.Context, organizations []string) organizationMemberLists {
+func (directory *AuthorDirectory) memberLists(ctx context.Context, organizations []string, refreshAllowed bool) organizationMemberLists {
 	var lists organizationMemberLists
 	for _, organization := range organizations {
-		entry, available := directory.organizationMembers(ctx, organization)
+		entry, available := directory.organizationMembers(ctx, organization, refreshAllowed)
 		if !available {
 			lists.failed++
 			continue
@@ -235,9 +281,9 @@ func (directory *AuthorDirectory) memberLists(ctx context.Context, organizations
 	return lists
 }
 
-func (directory *AuthorDirectory) organizationMembers(ctx context.Context, organization string) (authorCacheEntry, bool) {
+func (directory *AuthorDirectory) organizationMembers(ctx context.Context, organization string, refreshAllowed bool) (authorCacheEntry, bool) {
 	state := directory.cacheState(organization)
-	if state.fresh || state.retryLater {
+	if state.fresh || state.retryLater || !refreshAllowed {
 		return state.entry, state.stored
 	}
 	refreshed := directory.refreshes.DoChan(organization, func() (any, error) {

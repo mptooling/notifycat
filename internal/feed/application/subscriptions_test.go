@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -826,4 +827,94 @@ func TestSubscriptions_RemoveAuthorIgnoresARepositorySubscriptionWithTheSameID(t
 
 	require.ErrorIs(t, err, domain.ErrSubscriptionNotFound)
 	assert.Len(t, fixture.repositories.subscriptions, 1)
+}
+
+type directoryBackedFixture struct {
+	subscriptions *application.Subscriptions
+	authorStore   *fakeAuthorSubscriptionStore
+	source        *fakeAuthorSource
+	logs          *bytes.Buffer
+}
+
+func newDirectoryBackedFixture(source *fakeAuthorSource) directoryBackedFixture {
+	logger, logs := captureLogger()
+	catalog := &fakeCatalog{repositories: []string{"acme/api"}}
+	clock := &fakeClock{now: now}
+	authorStore := &fakeAuthorSubscriptionStore{}
+	directory := application.NewAuthorDirectory(domain.AuthorDirectoryParams{
+		Source:   source,
+		Catalog:  catalog,
+		Clock:    clock,
+		Settings: domain.AuthorDirectorySettings{CacheTTL: authorCacheTTL},
+		Logger:   logger,
+	})
+	subscriptions := application.NewSubscriptions(domain.SubscriptionsParams{
+		Subscriptions:       &fakeSubscriptionStore{},
+		AuthorSubscriptions: authorStore,
+		Authors:             directory,
+		Catalog:             catalog,
+		Clock:               clock,
+		Logger:              logger,
+	})
+	return directoryBackedFixture{subscriptions: subscriptions, authorStore: authorStore, source: source, logs: logs}
+}
+
+func TestSubscriptions_AddMoreThanFiftyAuthorsCallsNoHost(t *testing.T) {
+	testCases := []struct {
+		name          string
+		typedCount    int
+		wantErr       error
+		wantHostCalls int
+	}{
+		{name: "fifty authors are resolved", typedCount: domain.MaxAuthorsPerRequest, wantHostCalls: domain.MaxAuthorsPerRequest},
+		{name: "fifty-one authors are refused before any host call", typedCount: domain.MaxAuthorsPerRequest + 1, wantErr: domain.ErrTooManyAuthorSubscriptions},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := newFakeAuthorSource()
+			typed := make([]string, 0, testCase.typedCount)
+			for index := range testCase.typedCount {
+				authorID := fmt.Sprintf("557058:typed-%d", index)
+				source.users[authorID] = domain.Author{ID: authorID}
+				typed = append(typed, authorID)
+			}
+			fixture := newDirectoryBackedFixture(source)
+
+			_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: typed})
+
+			require.ErrorIs(t, err, testCase.wantErr)
+			if testCase.wantErr != nil {
+				assert.Contains(t, err.Error(), "too many author subscriptions")
+				assert.Empty(t, fixture.authorStore.addCalls)
+			}
+			assert.Len(t, source.findByIDCalls, testCase.wantHostCalls)
+			assert.Empty(t, source.memberCalls)
+		})
+	}
+}
+
+func TestSubscriptions_AddLogsOneUnverifiedLineWithTheToken(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.notVerified("557058:zed")
+	fixture.directory.notVerified("557058:yan")
+	fixture.directory.know("carol-nick", followedCarol)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"557058:zed", "carol-nick", "557058:yan"}})
+
+	require.NoError(t, err)
+	logged := fixture.logs.String()
+	assert.Equal(t, 1, strings.Count(logged, "feed author not verified"))
+	assert.Contains(t, logged, `level=INFO msg="feed author not verified" user=alice token_id=`+tokenID+` author_ids="[557058:zed 557058:yan]"`)
+	assert.NotContains(t, logged, followedCarol.ID+"]", "a verified author is not listed")
+}
+
+func TestSubscriptions_AddRefusedRequestLogsNoUnverifiedLine(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.notVerified("557058:zed")
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"557058:zed", "nobody"}})
+
+	var unknown *domain.UnknownAuthorsError
+	require.ErrorAs(t, err, &unknown)
+	assert.NotContains(t, fixture.logs.String(), "feed author not verified", "an ID that is not stored is not logged")
 }

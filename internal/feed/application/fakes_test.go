@@ -366,6 +366,25 @@ func (directory *fakeAuthorDirectory) Resolve(_ context.Context, value string) (
 	return lookup, nil
 }
 
+func (directory *fakeAuthorDirectory) ResolveAll(ctx context.Context, values []string) ([]domain.AuthorLookup, error) {
+	lookups := make([]domain.AuthorLookup, 0, len(values))
+	for _, value := range values {
+		lookup, err := directory.Resolve(ctx, value)
+		if err != nil {
+			return nil, err
+		}
+		lookups = append(lookups, lookup)
+	}
+	return lookups, nil
+}
+
+func (directory *fakeAuthorDirectory) notVerified(stableID string) {
+	if directory.lookups == nil {
+		directory.lookups = map[string]domain.AuthorLookup{}
+	}
+	directory.lookups[stableID] = domain.AuthorLookup{Value: stableID, Matches: []domain.Author{{ID: stableID}}}
+}
+
 func (*fakeAuthorDirectory) List(context.Context, string) ([]domain.Author, error) {
 	return nil, errors.New("not used in this test")
 }

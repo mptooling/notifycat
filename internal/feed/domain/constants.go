@@ -19,6 +19,7 @@ const (
 	AllRepositories                = "*"
 	MaxSubscriptionsPerToken       = 200
 	MaxAuthorSubscriptionsPerToken = 200
+	MaxAuthorsPerRequest           = 50
 	MaxRequestBodyBytes            = 16 << 10
 	RepositoryNamePattern          = `^[a-z0-9._-]+/[a-z0-9._-]+$`
 

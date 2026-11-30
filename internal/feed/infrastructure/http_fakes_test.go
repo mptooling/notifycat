@@ -120,6 +120,11 @@ func (fake *fakeAuthorDirectory) Resolve(context.Context, string) (domain.Author
 	return domain.AuthorLookup{}, errors.New("the handler never resolves a value")
 }
 
+func (fake *fakeAuthorDirectory) ResolveAll(context.Context, []string) ([]domain.AuthorLookup, error) {
+	fake.resolveCalls++
+	return nil, errors.New("the handler never resolves a value")
+}
+
 func (fake *fakeAuthorDirectory) Cached(ids []string) map[string]domain.Author {
 	fake.cachedCalls++
 	fake.gotCachedIDs = ids

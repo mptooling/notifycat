@@ -502,8 +502,9 @@ func TestAuthorDirectory_ResolveStableIDWhenTheHostFailsIsUnverified(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, domain.AuthorLookup{Value: unknownID, Matches: []domain.Author{{ID: unknownID}}, Verified: false}, lookup)
 	logs := fixture.logs.String()
-	assert.Contains(t, logs, "level=INFO msg=\"feed author not verified\" author_id="+unknownID)
+	assert.Contains(t, logs, "level=WARN msg=\"feed author directory unavailable\"")
 	assert.Contains(t, logs, "reason=request_failed")
+	assert.NotContains(t, logs, "feed author not verified", "the use case logs the unverified IDs with the token")
 	assert.NotContains(t, logs, bodyMarker)
 }
 
@@ -666,8 +667,101 @@ func TestAuthorDirectory_LogsNoNames(t *testing.T) {
 	logs := fixture.logs.String()
 	require.Contains(t, logs, "feed author directory refresh failed")
 	require.Contains(t, logs, "feed author directory unavailable")
-	require.Contains(t, logs, "feed author not verified")
 	for _, secret := range []string{alice.Nickname, alice.Name, bob.Nickname, bob.Name, "zed", aliceEmail, "example.com", alias, bodyMarker} {
 		assert.NotContains(t, logs, secret)
 	}
+}
+
+func uncheckedIDs(count int) []string {
+	ids := make([]string, 0, count)
+	for index := range count {
+		ids = append(ids, fmt.Sprintf("557058:unchecked-%d", index))
+	}
+	return ids
+}
+
+func TestAuthorDirectory_StopsHostCallsAfterTheFirstFailureInARequest(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.findByIDErr = sourceError("", domain.AuthorSourceFailureRequestFailed, 0)
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+	stableIDs := uncheckedIDs(10)
+
+	lookups, err := fixture.directory.ResolveAll(context.Background(), stableIDs)
+
+	require.NoError(t, err)
+	assert.Len(t, source.findByIDCalls, 1, "the first failure stops the host calls of the request")
+	require.Len(t, lookups, len(stableIDs))
+	for index, stableID := range stableIDs {
+		assert.Equal(t, domain.AuthorLookup{Value: stableID, Matches: []domain.Author{{ID: stableID}}}, lookups[index])
+	}
+}
+
+func TestAuthorDirectory_HostCallsStopOnlyForTheFailedRequest(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.findByIDErr = sourceError("", domain.AuthorSourceFailureRequestFailed, 0)
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+	_, err := fixture.directory.ResolveAll(context.Background(), uncheckedIDs(2))
+	require.NoError(t, err)
+
+	_, err = fixture.directory.ResolveAll(context.Background(), uncheckedIDs(2))
+
+	require.NoError(t, err)
+	assert.Len(t, source.findByIDCalls, 2, "each request asks the host again")
+}
+
+func TestAuthorDirectory_AfterAHostFailureValuesThatNeedTheHostAreUnavailable(t *testing.T) {
+	testCases := []struct {
+		name          string
+		value         string
+		warmCache     bool
+		wantErr       error
+		wantMatches   []domain.Author
+		wantMemberUse int
+	}{
+		{name: "an alias", value: "{0b5d6a3e-0000-4000-8000-000000000005}", wantErr: domain.ErrAuthorDirectoryUnavailable},
+		{name: "an email", value: aliceEmail, wantErr: domain.ErrAuthorDirectoryUnavailable},
+		{name: "a name on a cold cache", value: "bob", wantErr: domain.ErrAuthorDirectoryUnavailable},
+		{name: "a name in a warm cache", value: "bob", warmCache: true, wantMatches: []domain.Author{bob}, wantMemberUse: 1},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := twoOrganizationsSource()
+			source.findByIDErr = sourceError("", domain.AuthorSourceFailureRequestFailed, 0)
+			source.emailMatches[emailKey{organization: "acme", email: aliceEmail}] = []domain.Author{alice}
+			fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+			if testCase.warmCache {
+				_, err := fixture.directory.List(context.Background(), "")
+				require.NoError(t, err)
+			}
+
+			lookups, err := fixture.directory.ResolveAll(context.Background(), []string{"557058:unchecked", testCase.value})
+
+			require.ErrorIs(t, err, testCase.wantErr)
+			assert.Len(t, source.findByIDCalls, 1)
+			assert.Empty(t, source.findByEmailKey)
+			assert.Equal(t, testCase.wantMemberUse, source.membersCallsFor("acme"), "only a warm cache was read from the host, before the request")
+			if testCase.wantErr == nil {
+				require.Len(t, lookups, 2)
+				assert.Equal(t, testCase.wantMatches, lookups[1].Matches)
+			}
+		})
+	}
+}
+
+func TestAuthorDirectory_AForbiddenEmailFilterDoesNotStopHostCalls(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.emailErr["acme"] = sourceError("acme", domain.AuthorSourceFailureForbidden, 403)
+	source.emailErr["beta"] = sourceError("beta", domain.AuthorSourceFailureForbidden, 403)
+	source.users[carol.ID] = carol
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+	lookups, err := fixture.directory.ResolveAll(context.Background(), []string{aliceEmail, "bob@example.com", carol.ID})
+
+	require.NoError(t, err)
+	require.Len(t, lookups, 3)
+	assert.Empty(t, lookups[0].Matches)
+	assert.Empty(t, lookups[1].Matches)
+	assert.Equal(t, []domain.Author{carol}, lookups[2].Matches)
+	assert.Len(t, source.findByEmailKey, 4, "a forbidden filter is an answer, so every organization is asked")
+	assert.Equal(t, []string{carol.ID}, source.findByIDCalls)
 }

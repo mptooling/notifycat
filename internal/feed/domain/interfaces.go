@@ -153,8 +153,12 @@ type AuthorDirectory interface {
 	// It returns ErrAuthorDirectoryUnavailable when the git host cannot be read.
 	List(ctx context.Context, query string) ([]Author, error)
 	// Resolve finds the authors one typed value can mean: a stable ID, a nickname, a display name, or an email.
-	// It returns ErrAuthorDirectoryUnavailable when the git host cannot answer.
+	// It returns ErrAuthorDirectoryUnavailable when the git host cannot answer. It is ResolveAll with one value.
 	Resolve(ctx context.Context, value string) (AuthorLookup, error)
+	// ResolveAll resolves the typed values of one request and returns one lookup for each value, in order.
+	// After the first host failure in the call, it makes no more host calls: a stable ID is then kept without a check,
+	// and any other value that needs the host gives ErrAuthorDirectoryUnavailable. A forbidden email filter is an answer, not a failure.
+	ResolveAll(ctx context.Context, values []string) ([]AuthorLookup, error)
 	// Cached returns the authors of the IDs that the directory holds in memory, keyed by ID. It never calls the git host.
 	Cached(ids []string) map[string]Author
 }

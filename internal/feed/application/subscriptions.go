@@ -65,10 +65,13 @@ func (subscriptions *Subscriptions) Add(ctx context.Context, subscriber domain.S
 	if len(requestedRepositories) == 0 && len(typedAuthors) == 0 {
 		return domain.SubscriptionList{}, domain.ErrNoRepositories
 	}
+	if len(typedAuthors) > domain.MaxAuthorsPerRequest {
+		return domain.SubscriptionList{}, domain.ErrTooManyAuthorSubscriptions
+	}
 	if unknown := subscriptions.unknownRepositories(requestedRepositories); len(unknown) > 0 {
 		return domain.SubscriptionList{}, &domain.UnknownRepositoriesError{Repositories: unknown}
 	}
-	requestedAuthorIDs, err := subscriptions.resolveAuthors(ctx, typedAuthors)
+	resolved, err := subscriptions.resolveAuthors(ctx, typedAuthors)
 	if err != nil {
 		return domain.SubscriptionList{}, err
 	}
@@ -76,7 +79,7 @@ func (subscriptions *Subscriptions) Add(ctx context.Context, subscriber domain.S
 	if err != nil {
 		return domain.SubscriptionList{}, err
 	}
-	newAuthorIDs, err := subscriptions.authorsToAdd(ctx, subscriber, requestedAuthorIDs)
+	newAuthorIDs, err := subscriptions.authorsToAdd(ctx, subscriber, resolved.authorIDs)
 	if err != nil {
 		return domain.SubscriptionList{}, err
 	}
@@ -86,40 +89,66 @@ func (subscriptions *Subscriptions) Add(ctx context.Context, subscriber domain.S
 	if err := subscriptions.addAuthors(ctx, subscriber, newAuthorIDs); err != nil {
 		return domain.SubscriptionList{}, err
 	}
+	subscriptions.logNotVerified(ctx, subscriber, resolved.notVerifiedIDs)
 	return subscriptions.List(ctx, subscriber)
 }
 
-func (subscriptions *Subscriptions) resolveAuthors(ctx context.Context, typedAuthors []string) ([]string, error) {
-	var authorIDs []string
+type resolvedAuthors struct {
+	authorIDs      []string
+	notVerifiedIDs []string
+}
+
+func (subscriptions *Subscriptions) logNotVerified(ctx context.Context, subscriber domain.Subscriber, authorIDs []string) {
+	if len(authorIDs) == 0 {
+		return
+	}
+	subscriptions.logger.InfoContext(ctx, "feed author not verified", "user", subscriber.User, "token_id", subscriber.TokenID, "author_ids", authorIDs)
+}
+
+func (subscriptions *Subscriptions) resolveAuthors(ctx context.Context, typedAuthors []string) (resolvedAuthors, error) {
+	var resolved resolvedAuthors
+	if len(typedAuthors) == 0 {
+		return resolved, nil
+	}
+	lookups, err := subscriptions.authors.ResolveAll(ctx, typedAuthors)
+	if errors.Is(err, domain.ErrAuthorDirectoryUnavailable) {
+		return resolvedAuthors{}, err
+	}
+	if err != nil {
+		return resolvedAuthors{}, fmt.Errorf("resolve author: %w", err)
+	}
 	var unknown []string
 	var ambiguous []domain.AuthorMatch
-	for _, typed := range typedAuthors {
-		lookup, err := subscriptions.authors.Resolve(ctx, typed)
-		if errors.Is(err, domain.ErrAuthorDirectoryUnavailable) {
-			return nil, err
-		}
-		if err != nil {
-			return nil, fmt.Errorf("resolve author: %w", err)
-		}
+	for index, lookup := range lookups {
+		typed := typedAuthors[index]
 		switch len(lookup.Matches) {
 		case 0:
 			unknown = append(unknown, typed)
 		case 1:
-			if !slices.Contains(authorIDs, lookup.Matches[0].ID) {
-				authorIDs = append(authorIDs, lookup.Matches[0].ID)
-			}
+			resolved.add(lookup)
 		default:
 			ambiguous = append(ambiguous, domain.AuthorMatch{Query: typed, Candidates: lookup.Matches})
 		}
 	}
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
-		return nil, &domain.UnknownAuthorsError{Authors: unknown}
+		return resolvedAuthors{}, &domain.UnknownAuthorsError{Authors: unknown}
 	}
 	if len(ambiguous) > 0 {
-		return nil, &domain.AmbiguousAuthorsError{Matches: ambiguous}
+		return resolvedAuthors{}, &domain.AmbiguousAuthorsError{Matches: ambiguous}
 	}
-	return authorIDs, nil
+	return resolved, nil
+}
+
+func (resolved *resolvedAuthors) add(lookup domain.AuthorLookup) {
+	authorID := lookup.Matches[0].ID
+	if slices.Contains(resolved.authorIDs, authorID) {
+		return
+	}
+	resolved.authorIDs = append(resolved.authorIDs, authorID)
+	if !lookup.Verified {
+		resolved.notVerifiedIDs = append(resolved.notVerifiedIDs, authorID)
+	}
 }
 
 func (subscriptions *Subscriptions) repositoriesToAdd(ctx context.Context, subscriber domain.Subscriber, requested []string) ([]string, error) {
