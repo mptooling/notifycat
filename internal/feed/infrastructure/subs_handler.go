@@ -54,7 +54,7 @@ func (handler *subsHandler) list(w http.ResponseWriter, request *http.Request) {
 		writeInternal(w, request, handler.logger, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, toListSubscriptionsResponse(subscriptions))
+	httpx.WriteJSON(w, http.StatusOK, toListSubscriptionsResponse(subscriptions.Repositories))
 }
 
 func (handler *subsHandler) add(w http.ResponseWriter, request *http.Request) {
@@ -75,7 +75,7 @@ func (handler *subsHandler) add(w http.ResponseWriter, request *http.Request) {
 	if handler.writeSubscriptionsError(w, request, err) {
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, toListSubscriptionsResponse(subscriptions))
+	httpx.WriteJSON(w, http.StatusOK, toListSubscriptionsResponse(subscriptions.Repositories))
 }
 
 func (handler *subsHandler) change(w http.ResponseWriter, request *http.Request) {
@@ -99,7 +99,7 @@ func (handler *subsHandler) change(w http.ResponseWriter, request *http.Request)
 	if handler.writeSubscriptionsError(w, request, err) {
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, toListSubscriptionsResponse(subscriptions))
+	httpx.WriteJSON(w, http.StatusOK, toListSubscriptionsResponse(subscriptions.Repositories))
 }
 
 func (handler *subsHandler) writeSubscriptionsError(w http.ResponseWriter, request *http.Request, err error) bool {

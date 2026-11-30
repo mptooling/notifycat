@@ -95,6 +95,20 @@ func (repo *PullRequestRepo) ReceivedSince(ctx context.Context, query domain.Sin
 	return pullRequestsFromRows(rows), nil
 }
 
+// ChangedSinceByAuthors implements domain.PullRequestStore.
+func (repo *PullRequestRepo) ChangedSinceByAuthors(ctx context.Context, query domain.AuthorSinceQuery) ([]domain.PullRequest, error) {
+	rows, err := repo.pullRequests.ChangedSinceByAuthors(ctx, persistence.FeedAuthorSinceQuery{
+		TokenID:      query.TokenID,
+		AuthorIDs:    query.AuthorIDs,
+		Repositories: query.Repositories,
+		Since:        query.Since,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("feed: changed author pull requests: %w", err)
+	}
+	return pullRequestsFromRows(rows), nil
+}
+
 func sinceQueryToRow(query domain.SinceQuery) persistence.FeedSinceQuery {
 	return persistence.FeedSinceQuery{
 		TokenID:      query.TokenID,

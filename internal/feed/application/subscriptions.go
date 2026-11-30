@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -26,37 +27,37 @@ func NewSubscriptions(params domain.SubscriptionsParams) *Subscriptions {
 }
 
 // List implements domain.Subscriptions.
-func (subscriptions *Subscriptions) List(ctx context.Context, subscriber domain.Subscriber) ([]domain.Subscription, error) {
+func (subscriptions *Subscriptions) List(ctx context.Context, subscriber domain.Subscriber) (domain.SubscriptionList, error) {
 	listed, err := subscriptions.store.List(ctx, subscriber.TokenID)
 	if err != nil {
-		return nil, fmt.Errorf("list subscriptions: %w", err)
+		return domain.SubscriptionList{}, fmt.Errorf("list subscriptions: %w", err)
 	}
-	return listed, nil
+	return domain.SubscriptionList{Repositories: listed, Authors: []domain.AuthorSubscription{}}, nil
 }
 
 // Add implements domain.Subscriptions.
-func (subscriptions *Subscriptions) Add(ctx context.Context, subscriber domain.Subscriber, request domain.SubscriptionRequest) ([]domain.Subscription, error) {
+func (subscriptions *Subscriptions) Add(ctx context.Context, subscriber domain.Subscriber, request domain.SubscriptionRequest) (domain.SubscriptionList, error) {
 	subscriptionType := request.Type
 	if subscriptionType == "" {
 		subscriptionType = domain.SubscriptionTypeSolo
 	}
 	if !subscriptionType.Valid() {
-		return nil, domain.ErrInvalidType
+		return domain.SubscriptionList{}, domain.ErrInvalidType
 	}
 	requested := normalizeRepositories(request.Repositories)
 	if len(requested) == 0 {
-		return nil, domain.ErrNoRepositories
+		return domain.SubscriptionList{}, domain.ErrNoRepositories
 	}
 	if unknown := subscriptions.unknownRepositories(requested); len(unknown) > 0 {
-		return nil, &domain.UnknownRepositoriesError{Repositories: unknown}
+		return domain.SubscriptionList{}, &domain.UnknownRepositoriesError{Repositories: unknown}
 	}
 	existing, err := subscriptions.store.List(ctx, subscriber.TokenID)
 	if err != nil {
-		return nil, fmt.Errorf("list subscriptions: %w", err)
+		return domain.SubscriptionList{}, fmt.Errorf("list subscriptions: %w", err)
 	}
 	newRepositories := repositoriesNotSubscribed(requested, existing)
 	if len(existing)+len(newRepositories) > domain.MaxSubscriptionsPerToken {
-		return nil, domain.ErrTooManySubscriptions
+		return domain.SubscriptionList{}, domain.ErrTooManySubscriptions
 	}
 	if len(newRepositories) > 0 {
 		added, err := subscriptions.store.Add(ctx, domain.NewSubscriptions{
@@ -66,7 +67,7 @@ func (subscriptions *Subscriptions) Add(ctx context.Context, subscriber domain.S
 			CreatedAt:    subscriptions.clock.Now().UTC(),
 		})
 		if err != nil {
-			return nil, fmt.Errorf("add subscriptions: %w", err)
+			return domain.SubscriptionList{}, fmt.Errorf("add subscriptions: %w", err)
 		}
 		if added > 0 {
 			subscriptions.logger.InfoContext(ctx, "feed subscriptions added", "user", subscriber.User, "token_id", subscriber.TokenID, "count", added)
@@ -76,27 +77,27 @@ func (subscriptions *Subscriptions) Add(ctx context.Context, subscriber domain.S
 }
 
 // ChangeType implements domain.Subscriptions.
-func (subscriptions *Subscriptions) ChangeType(ctx context.Context, subscriber domain.Subscriber, change domain.TypeChange) ([]domain.Subscription, error) {
+func (subscriptions *Subscriptions) ChangeType(ctx context.Context, subscriber domain.Subscriber, change domain.TypeChange) (domain.SubscriptionList, error) {
 	if !change.Type.Valid() {
-		return nil, domain.ErrInvalidType
+		return domain.SubscriptionList{}, domain.ErrInvalidType
 	}
 	if change.Repositories != nil {
 		change.Repositories = normalizeRepositories(change.Repositories)
 		if len(change.Repositories) == 0 {
-			return nil, domain.ErrNoRepositories
+			return domain.SubscriptionList{}, domain.ErrNoRepositories
 		}
 		existing, err := subscriptions.store.List(ctx, subscriber.TokenID)
 		if err != nil {
-			return nil, fmt.Errorf("list subscriptions: %w", err)
+			return domain.SubscriptionList{}, fmt.Errorf("list subscriptions: %w", err)
 		}
 		if missing := repositoriesNotSubscribed(change.Repositories, existing); len(missing) > 0 {
 			slices.Sort(missing)
-			return nil, &domain.NotSubscribedError{Repositories: missing}
+			return domain.SubscriptionList{}, &domain.NotSubscribedError{Repositories: missing}
 		}
 	}
 	changed, err := subscriptions.store.SetType(ctx, subscriber.TokenID, change)
 	if err != nil {
-		return nil, fmt.Errorf("change subscription type: %w", err)
+		return domain.SubscriptionList{}, fmt.Errorf("change subscription type: %w", err)
 	}
 	if changed > 0 {
 		subscriptions.logger.InfoContext(ctx, "feed subscriptions changed", "user", subscriber.User, "token_id", subscriber.TokenID, "type", string(change.Type), "count", changed)
@@ -112,6 +113,11 @@ func (subscriptions *Subscriptions) Remove(ctx context.Context, subscriber domai
 	}
 	subscriptions.logger.InfoContext(ctx, "feed subscription removed", "user", subscriber.User, "token_id", subscriber.TokenID, "repository", removed.Repository)
 	return nil
+}
+
+// RemoveAuthor implements domain.Subscriptions.
+func (subscriptions *Subscriptions) RemoveAuthor(_ context.Context, _ domain.Subscriber, _ int64) error {
+	return errors.New("remove author subscription: not implemented")
 }
 
 // Available implements domain.Subscriptions.

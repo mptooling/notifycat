@@ -3,6 +3,7 @@ package application_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
@@ -210,6 +211,10 @@ func (store *fakePullRequestStore) Repositories(context.Context) ([]string, erro
 	return store.repositories, store.repositoryErr
 }
 
+func (store *fakePullRequestStore) ChangedSinceByAuthors(context.Context, domain.AuthorSinceQuery) ([]domain.PullRequest, error) {
+	return nil, errors.New("not used in this test")
+}
+
 func (store *fakePullRequestStore) ChangedSince(_ context.Context, query domain.SinceQuery) ([]domain.PullRequest, error) {
 	store.changedCalls = append(store.changedCalls, query)
 	return store.changed, nil
@@ -242,6 +247,10 @@ func (store *fakeDeliveryStore) Claim(_ context.Context, claim domain.Claim) ([]
 		return nil, store.claimErr
 	}
 	return store.claimed, nil
+}
+
+func (store *fakeDeliveryStore) ClaimAuthors(context.Context, domain.AuthorClaim) ([]domain.PullRequest, error) {
+	return nil, errors.New("not used in this test")
 }
 
 func (store *fakeDeliveryStore) ClaimParty(_ context.Context, claim domain.PartyClaim) (domain.PartyClaimResult, error) {

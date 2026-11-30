@@ -38,6 +38,8 @@ type PullRequestStore interface {
 	Find(ctx context.Context, key PullRequestKey) (PullRequest, bool, error)
 	// ReceivedSince returns pull requests the token received, solo or party, that changed or reached it at or after Since.
 	ReceivedSince(ctx context.Context, query SinceQuery) ([]PullRequest, error)
+	// ChangedSinceByAuthors returns pull requests of the authors that changed at or after Since, and those delivered to the token at or after Since.
+	ChangedSinceByAuthors(ctx context.Context, query AuthorSinceQuery) ([]PullRequest, error)
 }
 
 // DeliveryStore records which pull requests were delivered to which token.
@@ -46,6 +48,8 @@ type DeliveryStore interface {
 	Claim(ctx context.Context, claim Claim) ([]PullRequest, error)
 	// ClaimParty delivers the pull requests the turn rule lets the token take, at most once each, in one atomic step.
 	ClaimParty(ctx context.Context, claim PartyClaim) (PartyClaimResult, error)
+	// ClaimAuthors returns only pull requests of the authors not yet delivered to the token, marking them delivered at most once.
+	ClaimAuthors(ctx context.Context, claim AuthorClaim) ([]PullRequest, error)
 }
 
 // FetchStore records when tokens fetch their pull requests.
@@ -77,16 +81,18 @@ type Clock interface {
 	Now() time.Time
 }
 
-// Subscriptions manages a token's repository subscriptions.
+// Subscriptions manages a token's repository and author subscriptions.
 type Subscriptions interface {
-	List(ctx context.Context, subscriber Subscriber) ([]Subscription, error)
-	// Add subscribes to the repositories with the requested type and returns the full list; it adds nothing when any request is rejected.
-	Add(ctx context.Context, subscriber Subscriber, request SubscriptionRequest) ([]Subscription, error)
-	// ChangeType sets the type of the subscriber's subscriptions (nil Repositories: every one) and returns the full list.
+	List(ctx context.Context, subscriber Subscriber) (SubscriptionList, error)
+	// Add subscribes to the repositories with the requested type and to the authors, and returns the full list; it adds nothing when any request is rejected.
+	Add(ctx context.Context, subscriber Subscriber, request SubscriptionRequest) (SubscriptionList, error)
+	// ChangeType sets the type of the subscriber's repository subscriptions (nil Repositories: every one) and returns the full list.
 	// It returns ErrInvalidType for an unknown type, ErrNoRepositories for a non-nil empty list and NotSubscribedError when a named repository is not subscribed; nothing changes then.
-	ChangeType(ctx context.Context, subscriber Subscriber, change TypeChange) ([]Subscription, error)
+	ChangeType(ctx context.Context, subscriber Subscriber, change TypeChange) (SubscriptionList, error)
 	// Remove returns ErrSubscriptionNotFound when the id is not the subscriber's.
 	Remove(ctx context.Context, subscriber Subscriber, id int64) error
+	// RemoveAuthor returns ErrSubscriptionNotFound when the id is not the subscriber's author subscription.
+	RemoveAuthor(ctx context.Context, subscriber Subscriber, id int64) error
 	// Available returns the repositories and organizations a subscriber can subscribe to.
 	Available() ConfiguredRepositories
 }
@@ -126,4 +132,47 @@ type TurnPolicy interface {
 	// Choose keeps the input order in Take. Taken counts pull requests at their cap; Waiting counts those
 	// where another member has the turn. The caller's Loads map is not changed.
 	Choose(round PartyRound) PartyDecision
+}
+
+// AuthorSource reads the people of a git host organization or workspace. It only reads and never writes to the host.
+type AuthorSource interface {
+	// Members returns the authors of the organization. Truncated is true when the page cap cut the list.
+	// It returns an *AuthorSourceError when the host cannot be read.
+	Members(ctx context.Context, organization string) (OrganizationMembers, error)
+	// FindByID returns the author with the host's account ID, or false when the host does not know it.
+	FindByID(ctx context.Context, id string) (Author, bool, error)
+	// FindByEmail returns the members of the organization with the email. It refuses an email that could change the host query.
+	FindByEmail(ctx context.Context, organization, email string) ([]Author, error)
+	// IDForm says how the host treats the value as an author ID. It never calls the host.
+	IDForm(value string) AuthorIDForm
+}
+
+// AuthorDirectory finds the people who can author pull requests in the configured organizations.
+type AuthorDirectory interface {
+	// List returns the authors whose nickname or name contains the query, sorted by nickname; an empty query returns all of them.
+	// It returns ErrAuthorDirectoryUnavailable when the git host cannot be read.
+	List(ctx context.Context, query string) ([]Author, error)
+	// Resolve finds the authors one typed value can mean: a stable ID, a nickname, a display name, or an email.
+	// It returns ErrAuthorDirectoryUnavailable when the git host cannot answer.
+	Resolve(ctx context.Context, value string) (AuthorLookup, error)
+	// Cached returns the authors of the IDs that the directory holds in memory, keyed by ID. It never calls the git host.
+	Cached(ids []string) map[string]Author
+}
+
+// AuthorSubscriptionStore persists the authors that tokens follow.
+type AuthorSubscriptionStore interface {
+	List(ctx context.Context, tokenID string) ([]AuthorSubscription, error)
+	// Add returns how many rows were newly inserted; authors already followed are skipped.
+	Add(ctx context.Context, subscriptions NewAuthorSubscriptions) (int, error)
+	// Delete returns ErrSubscriptionNotFound when the id is not the token's.
+	Delete(ctx context.Context, tokenID string, id int64) (AuthorSubscription, error)
+}
+
+// TargetFeed selects pull requests for a token by one subscription target other than repository.
+type TargetFeed interface {
+	Target() SubscriptionTarget
+	// Claim delivers the matching pull requests not yet delivered to the token, at most once each, except those of the excluded repositories.
+	Claim(ctx context.Context, claim TargetClaim) ([]PullRequest, error)
+	// Since returns matching pull requests changed, or delivered to the token, at or after the time, except those of the excluded repositories.
+	Since(ctx context.Context, query TargetSinceQuery) ([]PullRequest, error)
 }

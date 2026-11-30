@@ -58,6 +58,20 @@ func (repo *DeliveryRepo) ClaimParty(ctx context.Context, claim domain.PartyClai
 	}, nil
 }
 
+// ClaimAuthors implements domain.DeliveryStore.
+func (repo *DeliveryRepo) ClaimAuthors(ctx context.Context, claim domain.AuthorClaim) ([]domain.PullRequest, error) {
+	rows, err := repo.deliveries.ClaimAuthors(ctx, persistence.FeedAuthorClaim{
+		TokenID:      claim.TokenID,
+		AuthorIDs:    claim.AuthorIDs,
+		Repositories: claim.Repositories,
+		DeliveredAt:  claim.DeliveredAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("feed: claim author pull requests: %w", err)
+	}
+	return pullRequestsFromRows(rows), nil
+}
+
 func partyRoundFromSnapshot(claim domain.PartyClaim, snapshot persistence.FeedPartySnapshot) domain.PartyRound {
 	round := domain.PartyRound{
 		TokenID:      claim.TokenID,

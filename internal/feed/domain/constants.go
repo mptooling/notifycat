@@ -16,10 +16,11 @@ const FetchResolution = time.Minute
 
 // Feed limits, the repository name rule, routes and parameter names.
 const (
-	AllRepositories          = "*"
-	MaxSubscriptionsPerToken = 200
-	MaxRequestBodyBytes      = 16 << 10
-	RepositoryNamePattern    = `^[a-z0-9._-]+/[a-z0-9._-]+$`
+	AllRepositories                = "*"
+	MaxSubscriptionsPerToken       = 200
+	MaxAuthorSubscriptionsPerToken = 200
+	MaxRequestBodyBytes            = 16 << 10
+	RepositoryNamePattern          = `^[a-z0-9._-]+/[a-z0-9._-]+$`
 
 	ListSubscriptionsPattern   = "GET /api/v1/subs"
 	AddSubscriptionsPattern    = "POST /api/v1/subs"
@@ -29,6 +30,11 @@ const (
 	RepositoriesPattern        = "GET /api/v1/repos"
 	SubscriptionIDPathValue    = "id"
 	SinceQueryParameter        = "since"
+
+	AuthorsPattern                  = "GET /api/v1/authors"
+	RemoveAuthorSubscriptionPattern = "DELETE /api/v1/subs/authors/{id}"
+	AuthorQueryParameter            = "q"
+	EmailSeparator                  = "@"
 )
 
 // DayLayout formats the day of the party loads.

@@ -56,7 +56,7 @@ func TestSubscriptions_Add(t *testing.T) {
 			listed, err := subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: testCase.requested})
 
 			require.NoError(t, err)
-			assert.Equal(t, testCase.wantListed, repositoriesOf(listed))
+			assert.Equal(t, testCase.wantListed, repositoriesOf(listed.Repositories))
 			require.Len(t, store.addCalls, testCase.wantAddCalls)
 			if testCase.wantAddCalls == 1 {
 				assert.Equal(t, domain.NewSubscriptions{TokenID: tokenID, Repositories: testCase.wantAdded, Type: domain.SubscriptionTypeSolo, CreatedAt: now}, store.addCalls[0])
@@ -118,7 +118,7 @@ func TestSubscriptions_AddAcceptsAtTheLimitWhenOneIsAlreadySubscribed(t *testing
 	listed, err := subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api", "acme/web"}})
 
 	require.NoError(t, err)
-	assert.Len(t, listed, domain.MaxSubscriptionsPerToken)
+	assert.Len(t, listed.Repositories, domain.MaxSubscriptionsPerToken)
 }
 
 func TestSubscriptions_AddAllRepositoriesCountsAsOne(t *testing.T) {
@@ -131,7 +131,7 @@ func TestSubscriptions_AddAllRepositoriesCountsAsOne(t *testing.T) {
 	listed, err := subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"*"}})
 
 	require.NoError(t, err)
-	assert.Len(t, listed, domain.MaxSubscriptionsPerToken)
+	assert.Len(t, listed.Repositories, domain.MaxSubscriptionsPerToken)
 }
 
 func TestSubscriptions_AddLogs(t *testing.T) {
@@ -168,7 +168,7 @@ func TestSubscriptions_List(t *testing.T) {
 	listed, err := subscriptions.List(t.Context(), subscriber)
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"acme/api"}, repositoriesOf(listed))
+	assert.Equal(t, []string{"acme/api"}, repositoriesOf(listed.Repositories))
 }
 
 func TestSubscriptions_Remove(t *testing.T) {
@@ -303,7 +303,7 @@ func TestSubscriptions_ChangeType(t *testing.T) {
 			require.Len(t, store.setTypeCalls, 1)
 			assert.Equal(t, testCase.wantStoreChange, store.setTypeCalls[0])
 			gotTypes := map[string]domain.SubscriptionType{}
-			for _, subscription := range listed {
+			for _, subscription := range listed.Repositories {
 				gotTypes[subscription.Repository] = subscription.Type
 			}
 			assert.Equal(t, testCase.wantTypes, gotTypes)

@@ -46,9 +46,10 @@ type ConfiguredRepositories struct {
 	Organizations []string
 }
 
-// SubscriptionRequest asks to subscribe to repositories; an empty Type means solo.
+// SubscriptionRequest asks to subscribe to repositories and authors; an empty Type means solo and applies to repositories only.
 type SubscriptionRequest struct {
 	Repositories []string
+	Authors      []string
 	Type         SubscriptionType
 }
 
@@ -69,15 +70,18 @@ type Claim struct {
 
 // SubscriptionsParams are the dependencies of the subscriptions use case.
 type SubscriptionsParams struct {
-	Subscriptions SubscriptionStore
-	Catalog       RepositoryCatalog
-	Clock         Clock
-	Logger        *slog.Logger
+	Subscriptions       SubscriptionStore
+	AuthorSubscriptions AuthorSubscriptionStore
+	Authors             AuthorDirectory
+	Catalog             RepositoryCatalog
+	Clock               Clock
+	Logger              *slog.Logger
 }
 
 // PullRequestsParams are the dependencies of the pull-requests use case.
 type PullRequestsParams struct {
 	Subscriptions SubscriptionStore
+	Targets       []TargetFeed
 	PullRequests  PullRequestStore
 	Deliveries    DeliveryStore
 	Fetches       FetchStore
@@ -190,4 +194,112 @@ type PartyClaimResult struct {
 	Delivered []PullRequest
 	Taken     int
 	Waiting   int
+}
+
+// Author is one person who can author pull requests. The feed never stores the name or the nickname.
+type Author struct {
+	ID       string
+	Nickname string
+	Name     string
+}
+
+// OrganizationMembers are the authors of one organization; Truncated is true when the page cap cut the list.
+type OrganizationMembers struct {
+	Authors   []Author
+	Truncated bool
+}
+
+// AuthorSubscription is one author a token follows.
+type AuthorSubscription struct {
+	ID        int64
+	TokenID   string
+	AuthorID  string
+	CreatedAt time.Time
+}
+
+// NewAuthorSubscriptions asks the store to subscribe a token to authors.
+type NewAuthorSubscriptions struct {
+	TokenID   string
+	AuthorIDs []string
+	CreatedAt time.Time
+}
+
+// SubscriptionList is everything a token follows.
+type SubscriptionList struct {
+	Repositories []Subscription
+	Authors      []AuthorSubscription
+}
+
+// AuthorLookup is the outcome of resolving one typed value. Zero matches mean unknown, one means found, more mean ambiguous.
+// Verified is false only for a stable ID stored without a check.
+type AuthorLookup struct {
+	Value    string
+	Matches  []Author
+	Verified bool
+}
+
+// AuthorMatch is a typed value with the people it can mean.
+type AuthorMatch struct {
+	Query      string
+	Candidates []Author
+}
+
+// TargetClaim asks a target to deliver its pull requests to a token, except those of the excluded repositories.
+type TargetClaim struct {
+	TokenID              string
+	DeliveredAt          time.Time
+	ExcludedRepositories []string
+}
+
+// TargetSinceQuery asks a target for its pull requests that changed, or reached the token, at or after Since, except those of the excluded repositories.
+type TargetSinceQuery struct {
+	TokenID              string
+	Since                time.Time
+	ExcludedRepositories []string
+}
+
+// AuthorClaim asks the store to mark the pull requests of the authors delivered to a token and return the newly claimed ones.
+type AuthorClaim struct {
+	TokenID      string
+	AuthorIDs    []string
+	Repositories []string
+	DeliveredAt  time.Time
+}
+
+// AuthorSinceQuery asks for the pull requests of the authors that changed, or reached the token, at or after Since.
+type AuthorSinceQuery struct {
+	TokenID      string
+	AuthorIDs    []string
+	Repositories []string
+	Since        time.Time
+}
+
+// AuthorDirectorySettings are the settings of the author directory.
+type AuthorDirectorySettings struct {
+	CacheTTL time.Duration
+}
+
+// AuthorDirectoryParams are the dependencies of the author directory.
+type AuthorDirectoryParams struct {
+	Source   AuthorSource
+	Catalog  RepositoryCatalog
+	Clock    Clock
+	Settings AuthorDirectorySettings
+	Logger   *slog.Logger
+}
+
+// AuthorFeedParams are the dependencies of the author target.
+type AuthorFeedParams struct {
+	AuthorSubscriptions AuthorSubscriptionStore
+	PullRequests        PullRequestStore
+	Deliveries          DeliveryStore
+	Catalog             RepositoryCatalog
+}
+
+// RoutesParams are the dependencies of the feed routes.
+type RoutesParams struct {
+	Subscriptions Subscriptions
+	PullRequests  PullRequests
+	Authors       AuthorDirectory
+	Logger        *slog.Logger
 }
