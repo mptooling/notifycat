@@ -1,0 +1,139 @@
+package bitbucket
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"unicode"
+)
+
+const (
+	// MemberPageLen is the largest page size the workspace members list accepts.
+	MemberPageLen = 100
+	// MaxMemberPages bounds how many pages ListWorkspaceMembers reads.
+	MaxMemberPages = 50
+	// memberPageMaxRespMiB leaves room for a full page of members with their link blocks.
+	memberPageMaxRespMiB = 4
+)
+
+// ErrInvalidEmail is returned before any request when an email has a character
+// that could change the members filter.
+var ErrInvalidEmail = errors.New("bitbucket: email has a character the members filter cannot take")
+
+// Member is a Bitbucket user as the members and users endpoints return it.
+type Member struct {
+	AccountID   string `json:"account_id"`
+	UUID        string `json:"uuid"`
+	Nickname    string `json:"nickname"`
+	DisplayName string `json:"display_name"`
+}
+
+// WorkspaceMembers is the result of ListWorkspaceMembers. Truncated is true when
+// the page cap stopped the read while Bitbucket still had a next page.
+type WorkspaceMembers struct {
+	Members   []Member
+	Truncated bool
+}
+
+// ListWorkspaceMembers reads the members of a workspace, page by page, up to
+// MaxMemberPages pages.
+func (c *Client) ListWorkspaceMembers(ctx context.Context, workspace string) (WorkspaceMembers, error) {
+	const method = "list-workspace-members"
+	next := fmt.Sprintf("/workspaces/%s/members?pagelen=%d", url.PathEscape(workspace), MemberPageLen)
+	var result WorkspaceMembers
+	for pageNumber := 0; next != ""; pageNumber++ {
+		if pageNumber == MaxMemberPages {
+			result.Truncated = true
+			break
+		}
+		if err := c.requireSameHost(next, method); err != nil {
+			return WorkspaceMembers{}, err
+		}
+		values, nextURL, err := c.getPaginated(ctx, next, method, memberPageMaxRespMiB<<20)
+		if err != nil {
+			return WorkspaceMembers{}, err
+		}
+		members, err := decodeMemberEntries(values, method)
+		if err != nil {
+			return WorkspaceMembers{}, err
+		}
+		result.Members = append(result.Members, members...)
+		next = nextURL
+	}
+	return result, nil
+}
+
+// GetUser reads one user by account_id or by a braced {uuid}.
+func (c *Client) GetUser(ctx context.Context, selectedUser string) (Member, error) {
+	const method = "get-user"
+	body, err := c.get(ctx, "/users/"+url.PathEscape(selectedUser), method, defaultMaxRespMiB<<20)
+	if err != nil {
+		return Member{}, err
+	}
+	var member Member
+	if err := json.Unmarshal(body, &member); err != nil {
+		return Member{}, fmt.Errorf("bitbucket: %s: decode: %w", method, err)
+	}
+	return member, nil
+}
+
+// FindWorkspaceMembersByEmail asks Bitbucket for the workspace members with the
+// given email. Bitbucket applies the filter only for an admin, an integration or
+// a workspace token.
+func (c *Client) FindWorkspaceMembersByEmail(ctx context.Context, workspace, email string) ([]Member, error) {
+	const method = "find-workspace-members-by-email"
+	if err := validateFilterEmail(email); err != nil {
+		return nil, err
+	}
+	query := url.Values{"q": {fmt.Sprintf(`user.email IN ("%s")`, email)}}
+	target := fmt.Sprintf("/workspaces/%s/members?%s", url.PathEscape(workspace), query.Encode())
+	values, _, err := c.getPaginated(ctx, target, method, memberPageMaxRespMiB<<20)
+	if err != nil {
+		return nil, err
+	}
+	return decodeMemberEntries(values, method)
+}
+
+func validateFilterEmail(email string) error {
+	if email == "" {
+		return fmt.Errorf("%w: the email is empty", ErrInvalidEmail)
+	}
+	for position, character := range email {
+		if character == '"' || character == '(' || character == ')' || character == '\\' ||
+			unicode.IsSpace(character) || unicode.IsControl(character) {
+			return fmt.Errorf("%w: %q at position %d", ErrInvalidEmail, character, position)
+		}
+	}
+	return nil
+}
+
+func decodeMemberEntries(values json.RawMessage, method string) ([]Member, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	var entries []struct {
+		User Member `json:"user"`
+	}
+	if err := json.Unmarshal(values, &entries); err != nil {
+		return nil, fmt.Errorf("bitbucket: %s: decode: %w", method, err)
+	}
+	members := make([]Member, 0, len(entries))
+	for _, entry := range entries {
+		members = append(members, entry.User)
+	}
+	return members, nil
+}
+
+func (c *Client) requireSameHost(target, method string) error {
+	if len(target) > 0 && target[0] == '/' {
+		return nil
+	}
+	targetURL, targetErr := url.Parse(target)
+	baseURL, baseErr := url.Parse(c.baseURL)
+	if targetErr != nil || baseErr != nil || targetURL.Scheme != baseURL.Scheme || targetURL.Host != baseURL.Host {
+		return fmt.Errorf("bitbucket: %s: next page is on another host", method)
+	}
+	return nil
+}
