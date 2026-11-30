@@ -9,7 +9,7 @@ Run through this before you point a production webhook at Notifycat:
 - [ ] `.env` is owned by you and not world-readable (`0600`). The setup wizard writes it this way; see
   [File permissions](#file-permissions) to confirm or fix an existing install.
 - [ ] `GITHUB_WEBHOOK_SECRET` (GitHub) or `BITBUCKET_WEBHOOK_SECRET` (Bitbucket) was [generated with `openssl rand -base64 32`](#generating-the-webhook-secret) and is set to the **same** value in `.env` and in the webhook settings. Only the secret for your active `git_provider` is required.
-- [ ] Unless you use per-path routing, the running server has **no** read token configured — it needs only the webhook secret to verify deliveries.
+- [ ] Unless you use per-path routing, party path rules, or author subscriptions of the agent API, the running server has **no** read token configured — it needs only the webhook secret to verify deliveries.
 - [ ] If you set the optional `GITHUB_TOKEN` or `BITBUCKET_TOKEN`, it is read-only (fine-grained scopes for webhook config reads and PR file lists only), not a write-scoped token.
 - [ ] The Slack bot has only the [documented scopes](slack-app.md#bot-scopes) — nothing broader.
 - [ ] Public traffic terminates TLS in front of Notifycat (the Compose install does this with Caddy); the server itself
@@ -35,6 +35,8 @@ It deliberately never requires org-admin access, write-scoped tokens, a GitHub A
 By default neither `GITHUB_TOKEN` nor `BITBUCKET_TOKEN` is used by the server. They are read by `notifycat-config validate` (and the doctor) to query webhook configuration and confirm the expected PR events are subscribed. Without them those checks are skipped and everything else works.
 
 At runtime, the server uses either token only for **[path rules](monorepo.md)**. It reads each PR's changed files for two uses. Per-path routing picks the path channel. The party path rules of the agent API pick the party cap and timer. Without a token, path rules are inert. PRs route to the repository tier, and a party uses the repository values.
+
+With the agent API on and `git_provider: bitbucket`, the server also uses `BITBUCKET_TOKEN` to read the members of your mapped workspaces. This is for [author subscriptions](#author-directory-and-personal-data). The read needs the scope `read:workspace:bitbucket` on a scoped API token.
 
 For GitHub: a fine-grained token with **Webhooks: Read** is enough for validation; add **Pull requests: Read** for per-path routing and for party path rules. See [GitHub webhook setup](github-webhook.md#security-notes) for details. For Bitbucket: an access token with `repository` + `pullrequest` + `webhook` scopes covers both uses; a scoped Atlassian API token with the equivalent `read:*:bitbucket` scopes works too. See [Bitbucket webhook setup](bitbucket-webhook.md#access-token-scopes) for the full options including the Free-plan Basic-auth path.
 
@@ -170,7 +172,28 @@ Without `Accept: text/plain`, the invite call returns JSON with `invite`, `user`
 
 ### What a stolen token gets
 
-A token reads the titles, descriptions, branch names, author ids, links, and commit SHAs of open PRs in the configured repositories. No code. The fix is `DELETE /admin/v1/tokens/{id}`.
+A token reads the titles, descriptions, branch names, author ids, links, and commit SHAs of open PRs in the configured repositories. No code. With Bitbucket, it also reads the names and nicknames of the members of every mapped workspace. It can also use the email lookup. See [Author directory and personal data](#author-directory-and-personal-data). The fix is `DELETE /admin/v1/tokens/{id}`.
+
+### Author directory and personal data
+
+Author subscriptions handle personal data of the people in your Bitbucket workspaces. Use this list for your GDPR records.
+
+| Data | Where notifycat keeps it | How long |
+| --- | --- | --- |
+| The account ID of each followed person, with the token that follows | SQLite table `feed_author_subscriptions` | Until the token owner removes the subscription, or an admin deletes the token. |
+| The names and nicknames of workspace members | Server memory only. Never in the database. | Replaced after `agent_api.author_cache_ttl`. Gone at a restart. |
+| Account IDs in log lines | `feed author …` lines | Logs hold account IDs, token ids, and the user label of the token. They never hold a name or an email. |
+| An email that a user types | Not stored and not logged | Never kept. |
+
+A valid agent token can do this:
+
+- Read the name and nickname of every member of every mapped workspace with `GET /api/v1/authors`. Notifycat reads up to 5,000 members for each workspace.
+- Look up an email. The answer shows if a member of a mapped workspace has that email. If so, it gives the account ID of that member, and the nickname and name when the cache has them.
+- See the names of the people it follows.
+
+The email lookup uses the server credential. A token holder needs no Bitbucket rights for it. Give tokens only to people who may see the member lists of your workspaces.
+
+A reverse proxy can log the query string of `GET /api/v1/authors`. A search text can be a name. Check the log rules of your proxy.
 
 ### What a stolen invite gets
 

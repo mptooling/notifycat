@@ -14,6 +14,7 @@ Start from the symptom. Each row links to a runbook on this page or to the page 
 | **Database** errors, or the DB "disappeared" after an upgrade | [Database issues](#database-issues) |
 | `validate` / `reconcile` gets **401 from the Bitbucket API** | [Bitbucket API 401](#bitbucket-api-401) |
 | Digest **never posts**, lists **already-merged PRs**, or posts more than expected | [Digest surprises](#digest-surprises) |
+| Following an author gives **`503`**, **`unknown_author`**, or no names | [Author subscriptions fail](#author-subscriptions-fail) |
 
 Not sure where the problem is? Run the [preflight tools](#verify-the-whole-path) first — they localize most faults in under a minute.
 
@@ -85,6 +86,7 @@ Notifycat fails fast on configuration it can't trust. `docker compose logs notif
 | `these env vars are no longer read` | Pre-0.17 environment variables still set. | Remove them; their values now live in `config.yaml`. See the [0.17 migration](0.17-config-migration.md). |
 | `required key git_provider is missing` / `git_provider … is invalid` | Config predates the provider switch. | Add `git_provider: github` (or `bitbucket`) — one line, see [Upgrading](upgrading.md#git_provider-is-now-required). |
 | an error naming `digest.schedule` or `digest.timezone` | Invalid cron expression or unrecognized IANA zone. | Fix the value — [digest config](digest.md#schedule-and-timezone). |
+| `config: agent_api.author_cache_ttl: author cache ttl …` | The value has seconds, or it is outside `1m` to `24h`. | Write hours and minutes, such as `30m` or `1h30m`. See [`agent_api`](configuration.md#agent_api). |
 | `SLACK_BOT_TOKEN` / webhook-secret missing | A required secret is unset for the selected `git_provider`. | Set it in `.env` — [secrets reference](configuration.md#secrets-environment-variables-only). |
 
 ## Startup validate warnings
@@ -180,6 +182,44 @@ If the country *is* set correctly and the day is a regional or company holiday r
 **You expected a digest but nothing posts** — the digest is off by default. Add `digest: { enabled: true }`; a block with only `schedule:` or `timezone:` stays off, and per-repository tiers need `enabled: true` too. See [Stuck-PR digest](digest.md#its-off-by-default).
 
 **The same channel gets several digests a day** — two repository tiers with different `digest.schedule` values post to that channel; each schedule runs independently. Align the schedules or move one repository.
+
+## Author subscriptions fail
+
+A tech lead follows people through the agent API, and a call fails or shows no names. Read the answer, then the log.
+
+| Answer | First check |
+| --- | --- |
+| `503 author_directory_unavailable` | Look in the log for `feed author directory unavailable`. The `reason` field picks the row below. |
+| `400 unknown_author` for a name | The person is not in the member list in memory. Search with `GET /api/v1/authors?q=`. A new member shows up after `agent_api.author_cache_ttl`. Use the account ID until then. |
+| `400 unknown_author` for an email | The server credential cannot look up emails. Go to [Email lookup does not work](#email-lookup-does-not-work). |
+| Followed authors have no `nickname` or `name` | Notifycat has not read the member list yet, or the person is not a workspace member. Call `GET /api/v1/authors` once. |
+| PRs of a followed author do not arrive | Three causes are common. The repository is outside `mappings:`. A party rule holds the PR. The account ID has the wrong letter case. See [A followed author sends no PRs](#a-followed-author-sends-no-prs). |
+
+For `503`, find the `reason` in the log line and do the fix:
+
+| `reason` | Cause | Fix |
+| --- | --- | --- |
+| `no_token` | `BITBUCKET_TOKEN` is not set. | Set it with the scope `read:workspace:bitbucket`. See [Bitbucket scopes](bitbucket-webhook.md#author-subscriptions-agent-api). |
+| `unauthorized` | The auth scheme does not match the token type. | See [Bitbucket API 401](#bitbucket-api-401). |
+| `forbidden` | The token cannot read the members of the workspace in `organization`. | Add the scope `read:workspace:bitbucket`. Use a scoped API token if an access token stays `forbidden`. |
+| `not_found` | The workspace does not exist, or the token cannot see it. | Check the workspace name in `mappings:`. |
+| `request_failed` | The network or Bitbucket failed, or the answer was slow. | Wait one minute and call again. Notifycat tries again by itself after one minute. |
+| `not_supported` | `git_provider` is `github`. | Follow a numeric GitHub user ID instead of a name. |
+
+Run `notifycat-doctor` to check the read for every workspace. See [Agent API checks](doctor.md#agent-api-checks).
+
+A `503` can also come with no log line. The 10-second budget of the request ended before Bitbucket answered. A second call a minute later often works, because the read continues in the background.
+
+### Email lookup does not work
+
+Bitbucket applies the email filter only when `BITBUCKET_TOKEN` is a workspace admin, an integration, or a workspace access token. Notifycat checks that Bitbucket applied the filter, and it gives `unknown_author` when not. No log line shows this. To fix it, use one of these credentials, or ask developers to follow people by nickname or account ID.
+
+### A followed author sends no PRs
+
+1. Check the repository. Notifycat records only the repositories in `mappings:`.
+2. Check for a party. In a repository where the token is in a party, the party rule decides. See [Review as a party](agent-api.md#review-as-a-party).
+3. Check the account ID. Compare `author_id` in `GET /api/v1/subs` with the `id` that `GET /api/v1/authors?q=<nickname>` gives. They must match letter by letter.
+4. If the IDs differ in letter case, look for `feed author not verified` in the log. Delete the subscription and follow the person again.
 
 ## Verify the whole path
 

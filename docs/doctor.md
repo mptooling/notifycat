@@ -27,6 +27,7 @@ Exit code is `0` when every check passes (neither `SKIP` nor `WARN` counts as a 
 | `mappings` | `file` | Loads the YAML via the same parser the server uses. Surfaces schema errors and missing files. |
 | `mappings` | `entries` | Number of parsed entries (`0` is allowed — the server boots and routes nothing). |
 | `mappings` | `path routing` | Only when some tier uses [per-path routing](monorepo.md). `OK` when the read token (`GITHUB_TOKEN` / `BITBUCKET_TOKEN`) is set (path rules active); `SKIP` when it is unset (rules inert — PRs route to the repository tier). |
+| `agent api` | `author directory` | Only when `agent_api.enabled` is `true`. See [Agent API checks](#agent-api-checks). |
 | `owner/repo` | `mapping` / `channel-format` / `slack-auth` / `slack-channel` / `webhook` | Only when a positional argument is given. Delegates to `internal/validation` — same checks `notifycat-config validate owner/repo` runs. A per-path channel adds its own `slack-channel <id>` membership check. `webhook` is advisory: it reports `WARN`, not `FAIL`. |
 
 ## Output format
@@ -50,7 +51,37 @@ Exit code is `0` when every check passes (neither `SKIP` nor `WARN` counts as a 
   OK    webhook
 ```
 
+With `agent_api.enabled: true`, the report ends with the `agent api` section:
+
+```
+[agent api]
+  OK    author directory — 2 workspaces readable
+```
+
 `FAIL` and `WARN` lines include a remediation hint in the `— detail` suffix. A `WARN` means functionality is limited for that repository (its PR events won't arrive, or webhook coverage couldn't be confirmed) while the server itself is healthy — it does not affect the exit code.
+
+## Agent API checks
+
+The `agent api` section appears only when `agent_api.enabled` is `true`. It has one check, `author directory`. The check tells you if [author subscriptions](agent-api.md#follow-your-peers) can read the members of your Bitbucket workspaces. It reads one member page for each workspace in your `mappings:`. It never fails the report. `SKIP` and `WARN` do not change the exit code.
+
+| Result | Detail | Meaning |
+| --- | --- | --- |
+| `OK` | `N workspaces readable` | Notifycat can read the members of every mapped workspace. |
+| `SKIP` | `BITBUCKET_TOKEN not set` | No read token. Names and emails give `503`. Account IDs still work. |
+| `SKIP` | `not supported for GitHub yet` | `git_provider` is `github`. |
+| `SKIP` | `no mapped workspaces` | `mappings:` has no repository. |
+| `WARN` | `<workspace>: <reason> (<status>)` | Notifycat cannot read the members of that workspace. A line lists each failing workspace. |
+
+For a `WARN`, find the reason in this table:
+
+| Reason | What you do |
+| --- | --- |
+| `unauthorized (401)` | The auth scheme does not match the token type. See [Bitbucket API 401](troubleshooting.md#bitbucket-api-401). |
+| `forbidden (403)` | The token cannot read the members. Add the scope `read:workspace:bitbucket`. See [Bitbucket scopes](bitbucket-webhook.md#author-subscriptions-agent-api). |
+| `not_found (404)` | The workspace does not exist or the token cannot see it. Check the workspace name in `mappings:`. |
+| `request_failed` | Bitbucket or the network failed. Run the doctor again. Look for the status in the detail. |
+
+The check does not test the email filter. See [Email lookup](agent-api.md#email-lookup).
 
 ## Production-safe usage
 
@@ -62,6 +93,7 @@ The doctor is **safe to run in production**:
   the connection is closed.
 - Per-repository Slack checks call `auth.test` and `conversations.info` only (read-only Slack API methods).
 - The webhook-coverage check, when a read token is set, lists hooks via the git host's REST API. Read-only.
+- The `author directory` check reads one member page of each mapped Bitbucket workspace. Read-only.
 
 Recommended deployment hooks:
 

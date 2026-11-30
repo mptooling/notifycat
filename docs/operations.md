@@ -72,7 +72,12 @@ The agent API logs these lines. None of them carries a credential or an `Authori
 | `feed subscriptions added` | info | A token subscribed to new repositories (`user`, `token_id`, `count`). |
 | `feed subscriptions changed` | info | A token changed the type of subscriptions (`user`, `token_id`, `type`, `count`). Logged only when `count` is above 0. |
 | `feed subscription removed` | info | A token removed a subscription (`user`, `token_id`, `repository`). |
-| `feed pull requests delivered` | info | A fetch returned new PRs (`user`, `token_id`, `count`, `party`). `party` is the number of party PRs in that response. Logged only when `count` is above 0. |
+| `feed pull requests delivered` | info | A fetch returned new PRs (`user`, `token_id`, `count`, `party`, `author`). `party` is the number of party PRs in that response. `author` is the number of PRs that came from author subscriptions. Logged only when `count` is above 0. |
+| `feed author subscriptions added` | info | A token followed new authors (`user`, `token_id`, `count`). |
+| `feed author subscription removed` | info | A token stopped following an author (`user`, `token_id`, `author_id`). |
+| `feed author not verified` | info | Bitbucket could not confirm an account ID, so notifycat stored it as typed (`user`, `token_id`, `author_ids`). If an ID has the wrong letter case, it never matches a PR. |
+| `feed author directory unavailable` | warn | Notifycat could not read the members of a workspace, or look up a person (`organization`, `reason`, `status`). `reason` is `no_token`, `unauthorized`, `forbidden`, `not_found`, `request_failed`, or `not_supported`. `organization` is empty for a lookup by ID. See [Author subscriptions fail](troubleshooting.md#author-subscriptions-fail). |
+| `feed author directory refresh failed` | warn | A refresh of a member list failed, and notifycat serves the old list (`organization`, `reason`, `status`). Notifycat tries again after 1 minute. |
 | `feed party pull requests held` | debug | A fetch held back party PRs (`token_id`, `taken`, `waiting`). The `taken` field is the number of PRs held because their cap is full. The `waiting` field is the number of PRs held because another member has the turn. Logged only when one of them is above 0. |
 | `feed party settings fallback` | warn | Notifycat could not read the changed files (`repository`, `number`, `err`). The PR kept its stored cap and timer, or took the values of the repository. |
 | `feed pull request not recorded` | warn | A webhook PR could not be stored for the feed (`repository`, `pr`, `kind`, `err`). The webhook response does not change. |

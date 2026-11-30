@@ -56,7 +56,7 @@ Bitbucket sends a test ping after creation; you can ignore it. Use Bitbucket's *
 
 ## Access token & scopes
 
-`BITBUCKET_TOKEN` is optional but required for two capabilities: **per-path routing** (reading a PR's changed files to select a path channel) and **validate/reconcile probes** (checking whether the webhook subscribes to the right events). Without it, path rules are inert and those probes are skipped — behavior identical to how `GITHUB_TOKEN` degrades on a GitHub deployment.
+`BITBUCKET_TOKEN` is optional but required for three capabilities: **per-path routing** (reading a PR's changed files to select a path channel), **validate/reconcile probes** (checking whether the webhook subscribes to the right events), and **author subscriptions** of the agent API (reading workspace members). Without it, path rules are inert and those probes are skipped — behavior identical to how `GITHUB_TOKEN` degrades on a GitHub deployment. Author subscriptions by name or email then give `503`.
 
 ### Repository or workspace access token (recommended)
 
@@ -87,6 +87,7 @@ If your plan does not support repository access tokens, use a scoped Atlassian A
 | `read:repository:bitbucket` | Read repository metadata and changed files. |
 | `read:pullrequest:bitbucket` | Read PR details. |
 | `read:webhook:bitbucket` | Read webhook configuration. |
+| `read:workspace:bitbucket` | Read the workspace members, for [author subscriptions](#author-subscriptions-agent-api). Add it only when the agent API is on. |
 
 Scoped API tokens have a maximum lifetime of **365 days**. Set both variables in `.env`:
 
@@ -107,6 +108,18 @@ When `BITBUCKET_AUTH_EMAIL` is set, the client sends HTTP Basic `email:token` in
 > | Scoped Atlassian API token (Free-plan path) | Basic | **set** to your Atlassian email |
 >
 > An access token with an email set (forces Basic), or an API token with no email (falls back to Bearer), both produce `401`. The token and email are read verbatim, so also check for stray quotes or whitespace in `.env`. To isolate it, replay the same call `curl` makes — a `200` from `curl -H "Authorization: Bearer $BITBUCKET_TOKEN" https://api.bitbucket.org/2.0/repositories/<workspace>/<repo>/hooks` means you want the Bearer/no-email combo.
+
+### Author subscriptions (agent API)
+
+With the [agent API](agent-api.md#turn-on-author-subscriptions) on, the server uses `BITBUCKET_TOKEN` for one more job. It reads the member list of each workspace in your `mappings:`. Tokens use the list to find and follow authors.
+
+1. Add the scope `read:workspace:bitbucket` to a scoped API token. Use the Basic-auth setup from the previous section.
+2. Restart notifycat.
+3. Run `notifycat-doctor`. The [`agent api` section](doctor.md#agent-api-checks) shows whether notifycat can read the members of each workspace.
+
+Notifycat tested this read with the scoped API token. It did not test repository access tokens and workspace access tokens. If the doctor reports `forbidden` for an access token, use the scoped API token with the scope above.
+
+The email lookup needs more. Bitbucket applies the email filter only when the credential is a workspace admin, an integration, or a workspace access token. With another credential, a subscription by email gives `unknown_author`. Subscriptions by nickname, name, and account ID do not need it.
 
 ### App passwords — not supported
 
