@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/mptooling/notifycat/internal/feed/domain"
@@ -565,6 +566,7 @@ type fakeAuthorSource struct {
 	findByIDCalls       []string
 	findByEmailKey      []emailKey
 	releaseMembers      chan struct{}
+	membersGates        map[string]chan struct{}
 	callWithoutDeadline bool
 	findByIDWaits       bool
 	nicknames           map[string]domain.Author
@@ -581,6 +583,7 @@ func newFakeAuthorSource() *fakeAuthorSource {
 		emailMatches: map[emailKey][]domain.Author{},
 		emailErr:     map[string]error{},
 		memberCalls:  map[string]int{},
+		membersGates: map[string]chan struct{}{},
 	}
 }
 
@@ -591,6 +594,9 @@ func (source *fakeAuthorSource) Members(ctx context.Context, organization string
 		source.callWithoutDeadline = true
 	}
 	release := source.releaseMembers
+	if gate, gated := source.membersGates[organization]; gated {
+		release = gate
+	}
 	source.mutex.Unlock()
 	if release != nil {
 		select {
@@ -666,6 +672,28 @@ func (source *fakeAuthorSource) setMembersErr(organization string, err error) {
 	source.mutex.Lock()
 	defer source.mutex.Unlock()
 	source.membersErr[organization] = err
+}
+
+func (source *fakeAuthorSource) gateMembers(t *testing.T, organization string) func() {
+	t.Helper()
+	gate := make(chan struct{})
+	source.mutex.Lock()
+	source.membersGates[organization] = gate
+	source.mutex.Unlock()
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return release
+}
+
+func (source *fakeAuthorSource) startedMembersCalls() int {
+	source.mutex.Lock()
+	defer source.mutex.Unlock()
+	started := 0
+	for _, calls := range source.memberCalls {
+		started += calls
+	}
+	return started
 }
 
 func (source *fakeAuthorSource) membersCallsFor(organization string) int {

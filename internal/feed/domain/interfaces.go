@@ -152,8 +152,9 @@ type AuthorSource interface {
 // AuthorDirectory finds the people who can author pull requests in the configured organizations.
 type AuthorDirectory interface {
 	// List returns the authors whose nickname or name contains the query, sorted by nickname; an empty query returns all of them.
-	// It returns ErrAuthorDirectoryUnavailable when the git host cannot be read or the context ends first.
-	// The call runs under the request timeout of the directory; the caller's context keeps its own deadline for later work.
+	// It reads the organizations in parallel, at most AuthorDirectoryParallelReads at a time, under the request timeout of the directory.
+	// An organization not read when the context or the timeout ends counts as failed for this call.
+	// It returns the members of the organizations it read, and ErrAuthorDirectoryUnavailable only when it read none.
 	List(ctx context.Context, query string) ([]Author, error)
 	// Resolve finds the authors one typed value can mean: a stable ID, a nickname, a display name, or an email.
 	// It returns ErrAuthorDirectoryUnavailable when the git host cannot answer. It is ResolveAll with one value.

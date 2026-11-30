@@ -1100,3 +1100,87 @@ func TestAuthorDirectory_ListWithAZeroRequestTimeoutUsesTheDefault(t *testing.T)
 	require.NoError(t, err, "a zero timeout is never an expired deadline")
 	assert.Len(t, authors, 6)
 }
+
+func TestAuthorDirectory_ListReturnsTheFastOrganizationsWhenOneIsSlow(t *testing.T) {
+	source := twoOrganizationsSource()
+	releaseAcme := source.gateMembers(t, "acme")
+	fixture := newAuthorDirectoryFixtureWithRequestTimeout(source, twoOrganizationsCatalog(), 50*time.Millisecond)
+
+	authors, err := fixture.directory.List(context.Background(), "")
+
+	require.NoError(t, err, "one slow organization does not hide the others")
+	assert.Equal(t, []domain.Author{alexFirst, alexSecond, alice, carol}, authors)
+	assert.NotContains(t, fixture.logs.String(), "level=WARN", "a deadline is not a host failure")
+	releaseAcme()
+	require.Eventually(t, func() bool {
+		refreshed, listErr := fixture.directory.List(context.Background(), "")
+		return listErr == nil && len(refreshed) == 6
+	}, time.Second, 5*time.Millisecond, "the shared refresh of the slow organization goes on after the deadline")
+	assert.Equal(t, 1, source.membersCallsFor("acme"))
+}
+
+func TestAuthorDirectory_ListReadsOrganizationsInParallel(t *testing.T) {
+	source := twoOrganizationsSource()
+	releaseAcme := source.gateMembers(t, "acme")
+	releaseBeta := source.gateMembers(t, "beta")
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+	done := make(chan error, 1)
+	go func() {
+		_, err := fixture.directory.List(context.Background(), "")
+		done <- err
+	}()
+
+	require.Eventually(t, func() bool {
+		return source.membersCallsFor("acme") == 1 && source.membersCallsFor("beta") == 1
+	}, time.Second, time.Millisecond, "both organizations start before either returns")
+
+	releaseAcme()
+	releaseBeta()
+	require.NoError(t, <-done)
+}
+
+func TestAuthorDirectory_ListReadsAtMostTheParallelLimitAtATime(t *testing.T) {
+	source := newFakeAuthorSource()
+	catalog := &fakeCatalog{}
+	var releases []func()
+	for index := range domain.AuthorDirectoryParallelReads + 1 {
+		organization := fmt.Sprintf("org-%d", index)
+		catalog.organizations = append(catalog.organizations, organization)
+		source.members[organization] = domain.OrganizationMembers{Authors: []domain.Author{{ID: "557058:" + organization}}}
+		releases = append(releases, source.gateMembers(t, organization))
+	}
+	fixture := newAuthorDirectoryFixture(source, catalog)
+	done := make(chan error, 1)
+	go func() {
+		_, err := fixture.directory.List(context.Background(), "")
+		done <- err
+	}()
+
+	require.Eventually(t, func() bool { return source.startedMembersCalls() == domain.AuthorDirectoryParallelReads }, time.Second, time.Millisecond)
+	assert.Never(t, func() bool { return source.startedMembersCalls() > domain.AuthorDirectoryParallelReads }, 50*time.Millisecond, time.Millisecond)
+
+	for _, release := range releases {
+		release()
+	}
+	require.NoError(t, <-done)
+	assert.Equal(t, domain.AuthorDirectoryParallelReads+1, source.startedMembersCalls())
+}
+
+func TestAuthorDirectory_ListReadsACachedOrganizationWhileOthersAreSlow(t *testing.T) {
+	source := newFakeAuthorSource()
+	catalog := &fakeCatalog{organizations: []string{"zeta"}}
+	source.members["zeta"] = domain.OrganizationMembers{Authors: []domain.Author{carol}}
+	fixture := newAuthorDirectoryFixtureWithRequestTimeout(source, catalog, 50*time.Millisecond)
+	_, err := fixture.directory.List(context.Background(), "")
+	require.NoError(t, err)
+	for index := range domain.AuthorDirectoryParallelReads {
+		organization := fmt.Sprintf("org-%d", index)
+		catalog.organizations = append(catalog.organizations, organization)
+		source.gateMembers(t, organization)
+	}
+
+	authors, err := fixture.directory.List(context.Background(), "")
+
+	require.NoError(t, err)
+	assert.Equal(t, []domain.Author{carol}, authors, "a cached organization needs no read slot")
+}

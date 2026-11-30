@@ -123,7 +123,7 @@ func (directory *AuthorDirectory) List(ctx context.Context, query string) ([]dom
 	ctx, cancel := context.WithTimeout(ctx, directory.requestTimeout)
 	defer cancel()
 	lists := directory.memberLists(ctx, organizations, true)
-	if lists.read == 0 || ctx.Err() != nil {
+	if lists.read == 0 {
 		return nil, domain.ErrAuthorDirectoryUnavailable
 	}
 	authors := lists.authors()
@@ -343,23 +343,58 @@ func (directory *AuthorDirectory) organizations() []string {
 
 func (directory *AuthorDirectory) memberLists(ctx context.Context, organizations []string, refreshAllowed bool) organizationMemberLists {
 	var lists organizationMemberLists
-	for _, organization := range organizations {
-		entry, available := directory.organizationMembers(ctx, organization, refreshAllowed)
-		if !available {
+	for index, read := range directory.readOrganizations(ctx, organizations, refreshAllowed) {
+		if !read.available {
 			lists.failed++
 			continue
 		}
 		lists.read++
-		lists.incomplete = lists.incomplete || entry.truncated || directory.outdatedAfterAFailedRefresh(organization, entry)
-		lists.entries = append(lists.entries, entry)
+		lists.incomplete = lists.incomplete || read.entry.truncated || directory.outdatedAfterAFailedRefresh(organizations[index], read.entry)
+		lists.entries = append(lists.entries, read.entry)
 	}
 	return lists
 }
 
-func (directory *AuthorDirectory) organizationMembers(ctx context.Context, organization string, refreshAllowed bool) (authorCacheEntry, bool) {
-	state := directory.cacheState(organization)
-	if state.fresh || state.retryLater || !refreshAllowed {
-		return state.entry, state.stored
+type organizationRead struct {
+	entry     authorCacheEntry
+	available bool
+}
+
+func (directory *AuthorDirectory) readOrganizations(ctx context.Context, organizations []string, refreshAllowed bool) []organizationRead {
+	reads := make([]organizationRead, len(organizations))
+	var toRefresh []int
+	for index, organization := range organizations {
+		state := directory.cacheState(organization)
+		if state.fresh || state.retryLater || !refreshAllowed {
+			reads[index] = organizationRead{entry: state.entry, available: state.stored}
+			continue
+		}
+		toRefresh = append(toRefresh, index)
+	}
+	directory.refreshInParallel(ctx, organizations, toRefresh, reads)
+	return reads
+}
+
+func (directory *AuthorDirectory) refreshInParallel(ctx context.Context, organizations []string, toRefresh []int, reads []organizationRead) {
+	slots := make(chan struct{}, domain.AuthorDirectoryParallelReads)
+	var readers sync.WaitGroup
+	defer readers.Wait()
+	for _, index := range toRefresh {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		readers.Go(func() {
+			defer func() { <-slots }()
+			reads[index] = directory.awaitRefresh(ctx, organizations[index])
+		})
+	}
+}
+
+func (directory *AuthorDirectory) awaitRefresh(ctx context.Context, organization string) organizationRead {
+	if ctx.Err() != nil {
+		return organizationRead{}
 	}
 	refreshed := directory.refreshes.DoChan(organization, func() (any, error) {
 		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), domain.AuthorDirectoryRefreshTimeout)
@@ -369,12 +404,12 @@ func (directory *AuthorDirectory) organizationMembers(ctx context.Context, organ
 	select {
 	case result := <-refreshed:
 		if result.Err != nil {
-			return authorCacheEntry{}, false
+			return organizationRead{}
 		}
 		entry, _ := result.Val.(authorCacheEntry)
-		return entry, true
+		return organizationRead{entry: entry, available: true}
 	case <-ctx.Done():
-		return state.entry, state.stored
+		return organizationRead{}
 	}
 }
 
