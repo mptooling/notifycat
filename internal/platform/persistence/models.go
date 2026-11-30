@@ -257,3 +257,37 @@ type FeedPartyClaim struct {
 	ActiveSince  time.Time
 	Choose       func(FeedPartySnapshot) []FeedPullRequestKey
 }
+
+// FeedAuthorSubscription is one pull request author an agent token follows.
+type FeedAuthorSubscription struct {
+	ID        int64     `gorm:"primaryKey;autoIncrement"`
+	TokenID   string    `gorm:"column:token_id;not null"`
+	AuthorID  string    `gorm:"column:author_id;not null"`
+	CreatedAt time.Time `gorm:"column:created_at;not null;autoCreateTime:false"`
+}
+
+// TableName pins the table name.
+func (FeedAuthorSubscription) TableName() string { return "feed_author_subscriptions" }
+
+// FeedAuthorSubscriptionBatch is a set of authors to subscribe a token to.
+type FeedAuthorSubscriptionBatch struct {
+	TokenID   string
+	AuthorIDs []string
+	CreatedAt time.Time
+}
+
+// FeedAuthorClaim asks for the pull requests of the authors in the repositories that a token has not received yet.
+type FeedAuthorClaim struct {
+	TokenID      string
+	AuthorIDs    []string
+	Repositories []string
+	DeliveredAt  time.Time
+}
+
+// FeedAuthorSinceQuery asks for the pull requests of the authors in the repositories that changed, or reached the token, at or after Since.
+type FeedAuthorSinceQuery struct {
+	TokenID      string
+	AuthorIDs    []string
+	Repositories []string
+	Since        time.Time
+}

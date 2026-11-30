@@ -369,6 +369,7 @@ func TestMigration00011_DownDropsFeedTables(t *testing.T) {
 	const countSQL = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('feed_subscriptions','feed_pull_requests','feed_deliveries')"
 	var tableCount int
 
+	require.NoError(t, persistence.MigrateDown(ctx, db)) // 00013
 	require.NoError(t, persistence.MigrateDown(ctx, db)) // 00012
 	require.NoError(t, persistence.MigrateDown(ctx, db)) // 00011
 	require.NoError(t, db.Raw(countSQL).Scan(&tableCount).Error)
@@ -387,7 +388,8 @@ func TestMigration00012_DownRemovesPartyTablesAndColumns(t *testing.T) {
 	const typeIndexSQL = "SELECT count(*) FROM sqlite_master WHERE type='index' AND name = 'feed_subscriptions_repository_type'"
 	var tableCount, typeColumnCount, typeIndexCount int
 
-	require.NoError(t, persistence.MigrateDown(ctx, db))
+	require.NoError(t, persistence.MigrateDown(ctx, db)) // 00013
+	require.NoError(t, persistence.MigrateDown(ctx, db)) // 00012
 	require.NoError(t, db.Raw(tablesSQL).Scan(&tableCount).Error)
 	require.NoError(t, db.Raw(typeColumnSQL).Scan(&typeColumnCount).Error)
 	require.NoError(t, db.Raw(typeIndexSQL).Scan(&typeIndexCount).Error)
