@@ -85,7 +85,6 @@ type Config struct {
 
 	PartyReviewers int
 	PartyDeadline  time.Duration
-
 	AuthorCacheTTL time.Duration
 }
 
@@ -137,7 +136,6 @@ type fileSchema struct {
 		Enabled        *bool  `yaml:"enabled"`
 		PartyReviewers string `yaml:"party_reviewers"`
 		PartyDeadline  string `yaml:"party_deadline"`
-
 		AuthorCacheTTL string `yaml:"author_cache_ttl"`
 	} `yaml:"agent_api"`
 	Database struct {

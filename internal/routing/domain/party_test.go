@@ -49,6 +49,7 @@ func TestParsePartyDeadline_Rejects(t *testing.T) {
 		{name: "no unit", value: "90", wantRule: formatRule},
 		{name: "negative", value: "-1h", wantRule: formatRule},
 		{name: "empty", value: "", wantRule: formatRule},
+		{name: "overflow", value: "99999999999h", wantRule: formatRule},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -97,7 +98,7 @@ func TestParseAuthorCacheTTL(t *testing.T) {
 }
 
 func TestParseAuthorCacheTTL_Rejects(t *testing.T) {
-	const formatRule = "use hours and minutes, like 1m, 2h or 1h30m"
+	const formatRule = "use hours and minutes, like 1m, 2h or 1h30m, from " + AuthorCacheTTLRangeText
 	const rangeRule = "must be from " + AuthorCacheTTLRangeText
 	testCases := []struct {
 		name     string
@@ -112,6 +113,7 @@ func TestParseAuthorCacheTTL_Rejects(t *testing.T) {
 		{name: "above maximum by a minute", value: "24h1m", wantRule: rangeRule},
 		{name: "fraction", value: "1.5h", wantRule: formatRule},
 		{name: "days", value: "1d", wantRule: formatRule},
+		{name: "overflow", value: "99999999999h", wantRule: formatRule},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -120,6 +122,7 @@ func TestParseAuthorCacheTTL_Rejects(t *testing.T) {
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "author cache ttl "+strconv.Quote(testCase.value))
 			assert.ErrorContains(t, err, testCase.wantRule)
+			assert.ErrorContains(t, err, AuthorCacheTTLRangeText)
 		})
 	}
 }

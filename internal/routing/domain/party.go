@@ -25,7 +25,7 @@ func ParsePartyDeadline(value string) (time.Duration, error) {
 func ParseAuthorCacheTTL(value string) (time.Duration, error) {
 	ttl, ok := parseHoursAndMinutes(value)
 	if !ok {
-		return 0, fmt.Errorf("author cache ttl %q: use hours and minutes, like 1m, 2h or 1h30m", value)
+		return 0, fmt.Errorf("author cache ttl %q: use hours and minutes, like 1m, 2h or 1h30m, from %s", value, AuthorCacheTTLRangeText)
 	}
 	if ttl < MinAuthorCacheTTL || ttl > MaxAuthorCacheTTL {
 		return 0, fmt.Errorf("author cache ttl %q: must be from %s", value, AuthorCacheTTLRangeText)
