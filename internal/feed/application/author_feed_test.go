@@ -20,6 +20,8 @@ const (
 	unconfiguredRepository = "old/gone"
 	apiRepository          = "acme/api"
 	webRepository          = "acme/web"
+	libRepository          = "acme/lib"
+	newRepository          = "acme/new"
 )
 
 type authorFeedFixture struct {
@@ -33,7 +35,7 @@ type authorFeedFixture struct {
 func newAuthorFeedFixture() authorFeedFixture {
 	fixture := authorFeedFixture{
 		authorSubscriptions: &fakeAuthorSubscriptionStore{},
-		pullRequests:        &fakePullRequestStore{repositories: []string{apiRepository, webRepository}},
+		pullRequests:        &fakePullRequestStore{repositoryErr: errors.New("the author target must use the fetch's repository snapshot")},
 		deliveries:          &fakeDeliveryStore{},
 		catalog:             &fakeCatalog{repositories: []string{apiRepository, webRepository}},
 	}
@@ -45,6 +47,10 @@ func newAuthorFeedFixture() authorFeedFixture {
 		Catalog:             fixture.catalog,
 	})
 	return fixture
+}
+
+func authorClaim(stored []string, excluded ...string) domain.TargetClaim {
+	return domain.TargetClaim{TokenID: tokenID, DeliveredAt: now, StoredRepositories: stored, ExcludedRepositories: excluded}
 }
 
 func TestAuthorFeed_Target(t *testing.T) {
@@ -59,14 +65,35 @@ func TestAuthorFeed_ClaimWithoutAuthorSubscriptionsCallsNothingElse(t *testing.T
 	fixture := newAuthorFeedFixture()
 	fixture.authorSubscriptions.subscriptions = nil
 	fixture.authorSubscriptions.seed(otherTokenID, strangerID)
-	fixture.pullRequests.repositoryErr = errors.New("stored repositories must not be read")
 
-	delivered, err := fixture.feed.Claim(t.Context(), domain.TargetClaim{TokenID: tokenID, DeliveredAt: now})
+	delivered, err := fixture.feed.Claim(t.Context(), authorClaim([]string{apiRepository, webRepository}))
 
 	require.NoError(t, err)
 	assert.Empty(t, delivered)
 	assert.Zero(t, fixture.catalog.calls)
 	assert.Empty(t, fixture.deliveries.authorClaims)
+}
+
+func TestAuthorFeed_ClaimDoesNotReadStoredRepositories(t *testing.T) {
+	fixture := newAuthorFeedFixture()
+
+	_, err := fixture.feed.Claim(t.Context(), authorClaim([]string{apiRepository}))
+
+	require.NoError(t, err)
+	assert.Zero(t, fixture.pullRequests.repositoryReads)
+	require.Len(t, fixture.deliveries.authorClaims, 1)
+	assert.Equal(t, []string{apiRepository}, fixture.deliveries.authorClaims[0].Repositories)
+}
+
+func TestAuthorFeed_SinceDoesNotReadStoredRepositories(t *testing.T) {
+	fixture := newAuthorFeedFixture()
+
+	_, err := fixture.feed.Since(t.Context(), domain.TargetSinceQuery{TokenID: tokenID, Since: now, StoredRepositories: []string{webRepository}})
+
+	require.NoError(t, err)
+	assert.Zero(t, fixture.pullRequests.repositoryReads)
+	require.Len(t, fixture.pullRequests.authorSinceCalls, 1)
+	assert.Equal(t, []string{webRepository}, fixture.pullRequests.authorSinceCalls[0].Repositories)
 }
 
 func TestAuthorFeed_ClaimExcludesPartyRepositories(t *testing.T) {
@@ -84,9 +111,7 @@ func TestAuthorFeed_ClaimExcludesPartyRepositories(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			fixture := newAuthorFeedFixture()
 
-			_, err := fixture.feed.Claim(t.Context(), domain.TargetClaim{
-				TokenID: tokenID, DeliveredAt: now, ExcludedRepositories: testCase.excluded,
-			})
+			_, err := fixture.feed.Claim(t.Context(), authorClaim([]string{apiRepository, webRepository}, testCase.excluded...))
 
 			require.NoError(t, err)
 			if testCase.wantNoClaim {
@@ -97,6 +122,17 @@ func TestAuthorFeed_ClaimExcludesPartyRepositories(t *testing.T) {
 			assert.Equal(t, testCase.wantRepositories, fixture.deliveries.authorClaims[0].Repositories)
 		})
 	}
+}
+
+func TestAuthorFeed_ClaimKeepsTheSnapshot(t *testing.T) {
+	fixture := newAuthorFeedFixture()
+	fixture.catalog.returnsInput = true
+	stored := []string{apiRepository, webRepository}
+
+	_, err := fixture.feed.Claim(t.Context(), authorClaim(stored, apiRepository))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{apiRepository, webRepository}, stored, "the snapshot is shared with the other targets")
 }
 
 func TestAuthorFeed_ClaimSkipsUnconfiguredRepositories(t *testing.T) {
@@ -113,9 +149,8 @@ func TestAuthorFeed_ClaimSkipsUnconfiguredRepositories(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			fixture := newAuthorFeedFixture()
-			fixture.pullRequests.repositories = testCase.stored
 
-			_, err := fixture.feed.Claim(t.Context(), domain.TargetClaim{TokenID: tokenID, DeliveredAt: now})
+			_, err := fixture.feed.Claim(t.Context(), authorClaim(testCase.stored))
 
 			require.NoError(t, err)
 			if testCase.wantNoClaim {
@@ -133,7 +168,7 @@ func TestAuthorFeed_ClaimUsesTheTokensAuthors(t *testing.T) {
 	fixture.authorSubscriptions.seed(otherTokenID, strangerID)
 	fixture.deliveries.authorClaimed = []domain.PullRequest{{Repository: apiRepository, Number: 4}}
 
-	delivered, err := fixture.feed.Claim(t.Context(), domain.TargetClaim{TokenID: tokenID, DeliveredAt: now})
+	delivered, err := fixture.feed.Claim(t.Context(), authorClaim([]string{apiRepository}))
 
 	require.NoError(t, err)
 	require.Len(t, fixture.deliveries.authorClaims, 1)
@@ -148,11 +183,13 @@ func TestAuthorFeed_Since(t *testing.T) {
 	since := now.Add(-time.Hour)
 	fixture := newAuthorFeedFixture()
 	fixture.authorSubscriptions.seed(otherTokenID, strangerID)
-	fixture.pullRequests.repositories = []string{apiRepository, webRepository, unconfiguredRepository}
 	fixture.pullRequests.changedByAuthors = []domain.PullRequest{{Repository: apiRepository, Number: 4}}
 
 	changed, err := fixture.feed.Since(t.Context(), domain.TargetSinceQuery{
-		TokenID: tokenID, Since: since, ExcludedRepositories: []string{webRepository},
+		TokenID:              tokenID,
+		Since:                since,
+		StoredRepositories:   []string{apiRepository, webRepository, unconfiguredRepository},
+		ExcludedRepositories: []string{webRepository},
 	})
 
 	require.NoError(t, err)
@@ -180,11 +217,10 @@ func TestAuthorFeed_SinceWithNothingToSearchMakesNoQuery(t *testing.T) {
 			fixture := newAuthorFeedFixture()
 			if testCase.noAuthors {
 				fixture.authorSubscriptions.subscriptions = nil
-				fixture.pullRequests.repositoryErr = errors.New("stored repositories must not be read")
 			}
 
 			changed, err := fixture.feed.Since(t.Context(), domain.TargetSinceQuery{
-				TokenID: tokenID, Since: now, ExcludedRepositories: testCase.excluded,
+				TokenID: tokenID, Since: now, StoredRepositories: []string{apiRepository, webRepository}, ExcludedRepositories: testCase.excluded,
 			})
 
 			require.NoError(t, err)
@@ -195,35 +231,36 @@ func TestAuthorFeed_SinceWithNothingToSearchMakesNoQuery(t *testing.T) {
 }
 
 func TestAuthorFeed_StoreErrors(t *testing.T) {
-	errStore := errors.New("database is locked")
+	errList := errors.New("list author subscriptions: database is locked")
+	errClaim := errors.New("claim author pull requests: database is locked")
+	errChanged := errors.New("changed author pull requests: database is locked")
 	testCases := []struct {
 		name        string
 		since       bool
 		breakStores func(fixture authorFeedFixture)
-		wantMessage string
+		wantErr     error
 	}{
-		{name: "claim: list author subscriptions", breakStores: func(fixture authorFeedFixture) { fixture.authorSubscriptions.listErr = errStore }, wantMessage: "list author subscriptions: database is locked"},
-		{name: "claim: stored repositories", breakStores: func(fixture authorFeedFixture) { fixture.pullRequests.repositoryErr = errStore }, wantMessage: "list stored repositories: database is locked"},
-		{name: "claim: claim authors", breakStores: func(fixture authorFeedFixture) { fixture.deliveries.authorClaimErr = errStore }, wantMessage: "claim pull requests of authors: database is locked"},
-		{name: "since: list author subscriptions", since: true, breakStores: func(fixture authorFeedFixture) { fixture.authorSubscriptions.listErr = errStore }, wantMessage: "list author subscriptions: database is locked"},
-		{name: "since: stored repositories", since: true, breakStores: func(fixture authorFeedFixture) { fixture.pullRequests.repositoryErr = errStore }, wantMessage: "list stored repositories: database is locked"},
-		{name: "since: changed since by authors", since: true, breakStores: func(fixture authorFeedFixture) { fixture.pullRequests.changedByAuthorsErr = errStore }, wantMessage: "pull requests of authors changed since: database is locked"},
+		{name: "claim: list author subscriptions", breakStores: func(fixture authorFeedFixture) { fixture.authorSubscriptions.listErr = errList }, wantErr: errList},
+		{name: "claim: claim authors", breakStores: func(fixture authorFeedFixture) { fixture.deliveries.authorClaimErr = errClaim }, wantErr: errClaim},
+		{name: "since: list author subscriptions", since: true, breakStores: func(fixture authorFeedFixture) { fixture.authorSubscriptions.listErr = errList }, wantErr: errList},
+		{name: "since: changed since by authors", since: true, breakStores: func(fixture authorFeedFixture) { fixture.pullRequests.changedByAuthorsErr = errChanged }, wantErr: errChanged},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			fixture := newAuthorFeedFixture()
 			testCase.breakStores(fixture)
+			stored := []string{apiRepository}
 
 			var pullRequests []domain.PullRequest
 			var err error
 			if testCase.since {
-				pullRequests, err = fixture.feed.Since(t.Context(), domain.TargetSinceQuery{TokenID: tokenID, Since: now})
+				pullRequests, err = fixture.feed.Since(t.Context(), domain.TargetSinceQuery{TokenID: tokenID, Since: now, StoredRepositories: stored})
 			} else {
-				pullRequests, err = fixture.feed.Claim(t.Context(), domain.TargetClaim{TokenID: tokenID, DeliveredAt: now})
+				pullRequests, err = fixture.feed.Claim(t.Context(), authorClaim(stored))
 			}
 
-			require.ErrorIs(t, err, errStore)
-			assert.EqualError(t, err, testCase.wantMessage)
+			require.ErrorIs(t, err, testCase.wantErr)
+			assert.EqualError(t, err, "author target: "+testCase.wantErr.Error())
 			assert.Nil(t, pullRequests)
 		})
 	}

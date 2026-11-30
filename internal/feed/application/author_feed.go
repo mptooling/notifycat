@@ -44,7 +44,7 @@ func (*AuthorFeed) Target() domain.SubscriptionTarget {
 
 // Claim implements domain.TargetFeed.
 func (feed *AuthorFeed) Claim(ctx context.Context, claim domain.TargetClaim) ([]domain.PullRequest, error) {
-	scope, err := feed.resolveScope(ctx, claim.TokenID, claim.ExcludedRepositories)
+	scope, err := feed.resolveScope(ctx, claim.TokenID, claim.StoredRepositories, claim.ExcludedRepositories)
 	if err != nil || scope.empty() {
 		return nil, err
 	}
@@ -55,14 +55,14 @@ func (feed *AuthorFeed) Claim(ctx context.Context, claim domain.TargetClaim) ([]
 		DeliveredAt:  claim.DeliveredAt,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("claim pull requests of authors: %w", err)
+		return nil, targetError(err)
 	}
 	return delivered, nil
 }
 
 // Since implements domain.TargetFeed.
 func (feed *AuthorFeed) Since(ctx context.Context, query domain.TargetSinceQuery) ([]domain.PullRequest, error) {
-	scope, err := feed.resolveScope(ctx, query.TokenID, query.ExcludedRepositories)
+	scope, err := feed.resolveScope(ctx, query.TokenID, query.StoredRepositories, query.ExcludedRepositories)
 	if err != nil || scope.empty() {
 		return nil, err
 	}
@@ -73,24 +73,20 @@ func (feed *AuthorFeed) Since(ctx context.Context, query domain.TargetSinceQuery
 		Since:        query.Since,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("pull requests of authors changed since: %w", err)
+		return nil, targetError(err)
 	}
 	return changed, nil
 }
 
-func (feed *AuthorFeed) resolveScope(ctx context.Context, tokenID string, excluded []string) (authorScope, error) {
+func (feed *AuthorFeed) resolveScope(ctx context.Context, tokenID string, stored, excluded []string) (authorScope, error) {
 	subscriptions, err := feed.authorSubscriptions.List(ctx, tokenID)
 	if err != nil {
-		return authorScope{}, fmt.Errorf("list author subscriptions: %w", err)
+		return authorScope{}, targetError(err)
 	}
 	if len(subscriptions) == 0 {
 		return authorScope{}, nil
 	}
-	stored, err := feed.pullRequests.Repositories(ctx)
-	if err != nil {
-		return authorScope{}, fmt.Errorf("list stored repositories: %w", err)
-	}
-	repositories := slices.DeleteFunc(feed.catalog.Configured(stored), func(repository string) bool {
+	repositories := slices.DeleteFunc(slices.Clone(feed.catalog.Configured(stored)), func(repository string) bool {
 		return slices.Contains(excluded, repository)
 	})
 	authorIDs := make([]string, 0, len(subscriptions))
@@ -98,4 +94,8 @@ func (feed *AuthorFeed) resolveScope(ctx context.Context, tokenID string, exclud
 		authorIDs = append(authorIDs, subscription.AuthorID)
 	}
 	return authorScope{authorIDs: authorIDs, repositories: repositories}, nil
+}
+
+func targetError(err error) error {
+	return fmt.Errorf("%s target: %w", domain.SubscriptionTargetAuthor, err)
 }

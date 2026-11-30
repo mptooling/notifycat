@@ -158,6 +158,8 @@ type fakePullRequestStore struct {
 	findErr               error
 	findCalls             int
 	findKeys              []domain.PullRequestKey
+	repositoryReads       int
+	laterRepositories     []string
 	changedByAuthors      []domain.PullRequest
 	changedByAuthorsErr   error
 	authorSinceCalls      []domain.AuthorSinceQuery
@@ -213,6 +215,10 @@ func (store *fakePullRequestStore) DeleteRepositories(_ context.Context, reposit
 }
 
 func (store *fakePullRequestStore) Repositories(context.Context) ([]string, error) {
+	store.repositoryReads++
+	if store.repositoryReads > 1 && store.laterRepositories != nil {
+		return store.laterRepositories, store.repositoryErr
+	}
 	return store.repositories, store.repositoryErr
 }
 
@@ -262,7 +268,6 @@ func (store *fakeDeliveryStore) Claim(_ context.Context, claim domain.Claim) ([]
 }
 
 func (store *fakeDeliveryStore) ClaimAuthors(_ context.Context, claim domain.AuthorClaim) ([]domain.PullRequest, error) {
-	store.calls.add("claim authors")
 	store.authorClaims = append(store.authorClaims, claim)
 	if store.authorClaimErr != nil {
 		return nil, store.authorClaimErr
@@ -367,6 +372,7 @@ type fakeCatalog struct {
 	repositories  []string
 	organizations []string
 	calls         int
+	returnsInput  bool
 }
 
 func (catalog *fakeCatalog) IsConfigured(repository string) bool {
@@ -381,6 +387,9 @@ func (catalog *fakeCatalog) List() domain.ConfiguredRepositories {
 
 func (catalog *fakeCatalog) Configured(repositories []string) []string {
 	catalog.calls++
+	if catalog.returnsInput {
+		return repositories
+	}
 	var configured []string
 	for _, repository := range repositories {
 		if catalog.IsConfigured(repository) {

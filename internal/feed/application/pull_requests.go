@@ -44,8 +44,9 @@ func NewPullRequests(params domain.PullRequestsParams) *PullRequests {
 }
 
 type subscribedRepositories struct {
-	solo  []string
-	party []string
+	solo   []string
+	party  []string
+	stored []string
 }
 
 type targetDelivery struct {
@@ -64,7 +65,7 @@ func (feed *PullRequests) Next(ctx context.Context, subscriber domain.Subscriber
 	if err != nil {
 		return nil, err
 	}
-	targeted, err := feed.claimTargets(ctx, subscriber, repositories.party, now)
+	targeted, err := feed.claimTargets(ctx, subscriber, repositories, now)
 	if err != nil {
 		return nil, err
 	}
@@ -83,16 +84,17 @@ func (feed *PullRequests) Next(ctx context.Context, subscriber domain.Subscriber
 	return inDeliveryOrder(delivered...), nil
 }
 
-func (feed *PullRequests) claimTargets(ctx context.Context, subscriber domain.Subscriber, partyRepositories []string, now time.Time) ([]targetDelivery, error) {
+func (feed *PullRequests) claimTargets(ctx context.Context, subscriber domain.Subscriber, repositories subscribedRepositories, now time.Time) ([]targetDelivery, error) {
 	deliveries := make([]targetDelivery, 0, len(feed.targets))
 	for _, target := range feed.targets {
 		delivered, err := target.Claim(ctx, domain.TargetClaim{
 			TokenID:              subscriber.TokenID,
 			DeliveredAt:          now,
-			ExcludedRepositories: partyRepositories,
+			StoredRepositories:   repositories.stored,
+			ExcludedRepositories: repositories.party,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("claim %s pull requests: %w", target.Target(), err)
+			return nil, err
 		}
 		deliveries = append(deliveries, targetDelivery{target: target.Target(), delivered: delivered})
 	}
@@ -183,23 +185,24 @@ func (feed *PullRequests) Since(ctx context.Context, subscriber domain.Subscribe
 			return nil, fmt.Errorf("pull requests received since: %w", err)
 		}
 	}
-	targeted, err := feed.targetsSince(ctx, subscriber, repositories.party, since)
+	targeted, err := feed.targetsSince(ctx, subscriber, repositories, since)
 	if err != nil {
 		return nil, err
 	}
 	return inDeliveryOrder(withoutDuplicates(changed, received, targeted)), nil
 }
 
-func (feed *PullRequests) targetsSince(ctx context.Context, subscriber domain.Subscriber, partyRepositories []string, since time.Time) ([]domain.PullRequest, error) {
+func (feed *PullRequests) targetsSince(ctx context.Context, subscriber domain.Subscriber, repositories subscribedRepositories, since time.Time) ([]domain.PullRequest, error) {
 	var changed []domain.PullRequest
 	for _, target := range feed.targets {
 		targetChanged, err := target.Since(ctx, domain.TargetSinceQuery{
 			TokenID:              subscriber.TokenID,
 			Since:                since,
-			ExcludedRepositories: partyRepositories,
+			StoredRepositories:   repositories.stored,
+			ExcludedRepositories: repositories.party,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("%s pull requests changed since: %w", target.Target(), err)
+			return nil, err
 		}
 		changed = append(changed, targetChanged...)
 	}
@@ -222,11 +225,14 @@ func (feed *PullRequests) resolveRepositories(ctx context.Context, subscriber do
 		}
 		repositories.add(subscription.Repository, subscription.Type)
 	}
-	if followsAll {
-		stored, err := feed.pullRequests.Repositories(ctx)
+	var stored []string
+	if followsAll || len(feed.targets) > 0 {
+		stored, err = feed.pullRequests.Repositories(ctx)
 		if err != nil {
 			return subscribedRepositories{}, fmt.Errorf("list stored repositories: %w", err)
 		}
+	}
+	if followsAll {
 		for _, repository := range stored {
 			if !repositories.contains(repository) {
 				repositories.add(repository, allRepositoriesType)
@@ -234,8 +240,9 @@ func (feed *PullRequests) resolveRepositories(ctx context.Context, subscriber do
 		}
 	}
 	return subscribedRepositories{
-		solo:  feed.catalog.Configured(repositories.solo),
-		party: feed.catalog.Configured(repositories.party),
+		solo:   feed.catalog.Configured(repositories.solo),
+		party:  feed.catalog.Configured(repositories.party),
+		stored: stored,
 	}, nil
 }
 

@@ -244,17 +244,21 @@ type AuthorMatch struct {
 	Candidates []Author
 }
 
-// TargetClaim asks a target to deliver its pull requests to a token, except those of the excluded repositories.
+// TargetClaim asks a target to deliver its pull requests to a token from the stored repositories, except those of the excluded repositories.
+// StoredRepositories is the one snapshot of stored repositories that the fetch also used for the excluded ones.
 type TargetClaim struct {
 	TokenID              string
 	DeliveredAt          time.Time
+	StoredRepositories   []string
 	ExcludedRepositories []string
 }
 
-// TargetSinceQuery asks a target for its pull requests that changed, or reached the token, at or after Since, except those of the excluded repositories.
+// TargetSinceQuery asks a target for its pull requests from the stored repositories that changed, or reached the token, at or after Since, except those of the excluded repositories.
+// StoredRepositories is the one snapshot of stored repositories that the read also used for the excluded ones.
 type TargetSinceQuery struct {
 	TokenID              string
 	Since                time.Time
+	StoredRepositories   []string
 	ExcludedRepositories []string
 }
 
