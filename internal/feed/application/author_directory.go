@@ -50,6 +50,10 @@ type organizationMemberLists struct {
 	incomplete bool
 }
 
+func (lists organizationMemberLists) mayMissMembers() bool {
+	return lists.failed > 0 || lists.incomplete
+}
+
 // NewAuthorDirectory builds AuthorDirectory.
 func NewAuthorDirectory(params domain.AuthorDirectoryParams) *AuthorDirectory {
 	return &AuthorDirectory{
@@ -259,7 +263,7 @@ func (resolution *authorResolution) resolveName(ctx context.Context, value strin
 		lookup.Matches, lookup.Verified = []domain.Author{author}, true
 		return lookup, nil
 	}
-	if lists.failed > 0 || lists.incomplete {
+	if lists.mayMissMembers() {
 		return lookup, domain.ErrAuthorDirectoryUnavailable
 	}
 	return lookup, nil
@@ -299,7 +303,7 @@ func (directory *AuthorDirectory) memberLists(ctx context.Context, organizations
 			continue
 		}
 		lists.read++
-		lists.incomplete = lists.incomplete || entry.truncated
+		lists.incomplete = lists.incomplete || entry.truncated || directory.outdatedAfterAFailedRefresh(organization, entry)
 		lists.authors = append(lists.authors, entry.members...)
 	}
 	lists.authors = uniqueByID(lists.authors)
@@ -375,6 +379,14 @@ func (directory *AuthorDirectory) cacheState(organization string) organizationCa
 		fresh:      stored && now.Sub(entry.fetchedAt) < directory.cacheTTL,
 		retryLater: failed && now.Sub(failedAt) < domain.AuthorDirectoryRetryInterval,
 	}
+}
+
+func (directory *AuthorDirectory) outdatedAfterAFailedRefresh(organization string, entry authorCacheEntry) bool {
+	now := directory.clock.Now()
+	directory.mutex.Lock()
+	defer directory.mutex.Unlock()
+	failedAt, failed := directory.failedAt[organization]
+	return failed && failedAt.After(entry.fetchedAt) && now.Sub(entry.fetchedAt) >= directory.cacheTTL
 }
 
 func (directory *AuthorDirectory) logUnavailable(ctx context.Context, organization string, err error) {

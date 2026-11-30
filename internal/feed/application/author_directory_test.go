@@ -877,3 +877,57 @@ func TestAuthorDirectory_AfterAHostFailureANameNotInTheCacheIsNotLookedUp(t *tes
 	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
 	assert.Empty(t, source.findByNicknameCalls)
 }
+
+func TestAuthorDirectory_ResolveNotFoundInAnOldListAfterAFailedRefreshIsUnavailable(t *testing.T) {
+	testCases := []struct {
+		name            string
+		value           string
+		secondRequest   bool
+		wantErr         error
+		wantMatches     []domain.Author
+		wantMemberCalls int
+	}{
+		{name: "nobody matches", value: "zed", wantErr: domain.ErrAuthorDirectoryUnavailable, wantMemberCalls: 2},
+		{name: "nobody matches within the retry interval", value: "zed", secondRequest: true, wantErr: domain.ErrAuthorDirectoryUnavailable, wantMemberCalls: 2},
+		{name: "a member of the old list matches", value: "bob", wantMatches: []domain.Author{bob}, wantMemberCalls: 2},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := newFakeAuthorSource()
+			source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{alice, bob}}
+			fixture := newAuthorDirectoryFixture(source, &fakeCatalog{repositories: []string{"acme/api"}})
+			_, err := fixture.directory.List(context.Background(), "")
+			require.NoError(t, err)
+			fixture.clock.advance(61 * time.Minute)
+			source.setMembersErr("acme", sourceError("acme", domain.AuthorSourceFailureRequestFailed, 500))
+			if testCase.secondRequest {
+				_, _ = fixture.directory.List(context.Background(), "")
+			}
+
+			lookup, err := fixture.directory.Resolve(context.Background(), testCase.value)
+
+			require.ErrorIs(t, err, testCase.wantErr)
+			assert.Equal(t, testCase.wantMatches, lookup.Matches)
+			assert.Equal(t, testCase.wantMemberCalls, source.membersCallsFor("acme"))
+		})
+	}
+}
+
+func TestAuthorDirectory_ResolveNotFoundAfterARefreshSucceededAgainIsUnknown(t *testing.T) {
+	source := newFakeAuthorSource()
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{alice, bob}}
+	fixture := newAuthorDirectoryFixture(source, &fakeCatalog{repositories: []string{"acme/api"}})
+	_, err := fixture.directory.List(context.Background(), "")
+	require.NoError(t, err)
+	fixture.clock.advance(61 * time.Minute)
+	source.setMembersErr("acme", sourceError("acme", domain.AuthorSourceFailureRequestFailed, 500))
+	_, _ = fixture.directory.List(context.Background(), "")
+	fixture.clock.advance(domain.AuthorDirectoryRetryInterval)
+	source.setMembersErr("acme", nil)
+
+	lookup, err := fixture.directory.Resolve(context.Background(), "zed")
+
+	require.NoError(t, err)
+	assert.Empty(t, lookup.Matches)
+	assert.Equal(t, 3, source.membersCallsFor("acme"))
+}
