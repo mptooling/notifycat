@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"unicode"
 )
 
@@ -48,7 +49,7 @@ func (c *Client) ListWorkspaceMembers(ctx context.Context, workspace string) (Wo
 			result.Truncated = true
 			break
 		}
-		if err := c.requireSameHost(next, method); err != nil {
+		if err := c.requireMembersPage(next, workspace, method); err != nil {
 			return WorkspaceMembers{}, err
 		}
 		values, nextURL, err := c.getPaginated(ctx, next, method, memberPageMaxRespMiB<<20)
@@ -126,14 +127,18 @@ func decodeMemberEntries(values json.RawMessage, method string) ([]Member, error
 	return members, nil
 }
 
-func (c *Client) requireSameHost(target, method string) error {
-	if len(target) > 0 && target[0] == '/' {
-		return nil
+func (c *Client) requireMembersPage(target, workspace, method string) error {
+	if strings.HasPrefix(target, "/") {
+		target = c.baseURL + target
 	}
 	targetURL, targetErr := url.Parse(target)
 	baseURL, baseErr := url.Parse(c.baseURL)
 	if targetErr != nil || baseErr != nil || targetURL.Scheme != baseURL.Scheme || targetURL.Host != baseURL.Host {
 		return fmt.Errorf("bitbucket: %s: next page is on another host", method)
+	}
+	membersPath := strings.TrimSuffix(baseURL.Path, "/") + "/workspaces/" + workspace + "/members"
+	if !strings.EqualFold(targetURL.Path, membersPath) {
+		return fmt.Errorf("bitbucket: %s: next page is not a members page of the workspace", method)
 	}
 	return nil
 }

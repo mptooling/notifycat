@@ -265,3 +265,55 @@ func TestListWorkspaceMembers_AnEmptyPageIsNoError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got.Members)
 }
+
+func TestListWorkspaceMembers_RefusesANextPageOnAnotherPath(t *testing.T) {
+	testCases := []struct {
+		name string
+		next func(baseURL string) string
+	}{
+		{name: "same host, other path", next: func(baseURL string) string { return baseURL + "/anything/else?x=1" }},
+		{name: "same host, other workspace", next: func(baseURL string) string { return baseURL + "/workspaces/other/members?page=2" }},
+		{name: "relative, other path", next: func(string) string { return "/anything/else" }},
+		{name: "relative with two slashes", next: func(string) string { return "//evil.example/workspaces/acme/members" }},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var requests atomic.Int32
+			var baseURL string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				_, _ = io.WriteString(w, `{"values":[`+memberJSON+`],"next":"`+testCase.next(baseURL)+`"}`)
+			}))
+			defer server.Close()
+			baseURL = server.URL
+			client := bitbucket.NewClient(server.Client(), "tok", "", bitbucket.WithBaseURL(server.URL))
+
+			_, err := client.ListWorkspaceMembers(context.Background(), "acme")
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "next page is not a members page of the workspace")
+			assert.Equal(t, int32(1), requests.Load(), "the credential goes only to the members path")
+		})
+	}
+}
+
+func TestListWorkspaceMembers_FollowsANextPageUnderABasePath(t *testing.T) {
+	var requests atomic.Int32
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/2.0/workspaces/acme/members", r.URL.Path)
+		next := ""
+		if requests.Add(1) == 1 {
+			next = `,"next":"` + serverURL + `/2.0/workspaces/acme/members?page=2"`
+		}
+		_, _ = io.WriteString(w, `{"values":[`+memberJSON+`]`+next+`}`)
+	}))
+	defer server.Close()
+	serverURL = server.URL
+	client := bitbucket.NewClient(server.Client(), "tok", "", bitbucket.WithBaseURL(server.URL+"/2.0"))
+
+	got, err := client.ListWorkspaceMembers(context.Background(), "acme")
+
+	require.NoError(t, err)
+	assert.Len(t, got.Members, 2)
+}
