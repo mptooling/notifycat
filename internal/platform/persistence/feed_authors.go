@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // FeedAuthorSubscriptions persists which pull request authors each token follows.
@@ -34,17 +33,17 @@ func (r *FeedAuthorSubscriptions) Add(ctx context.Context, batch FeedAuthorSubsc
 	if len(batch.AuthorIDs) == 0 {
 		return 0, nil
 	}
-	createdAt := batch.CreatedAt.UTC()
-	rows := make([]FeedAuthorSubscription, 0, len(batch.AuthorIDs))
-	for _, authorID := range batch.AuthorIDs {
-		rows = append(rows, FeedAuthorSubscription{TokenID: batch.TokenID, AuthorID: authorID, CreatedAt: createdAt})
+	authorIDs, encodeErr := json.Marshal(batch.AuthorIDs)
+	if encodeErr != nil {
+		return 0, fmt.Errorf("store: add feed author subscriptions: encode author ids: %w", encodeErr)
 	}
-	result := r.db.WithContext(ctx).
-		Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "token_id"}, {Name: "author_id"}},
-			DoNothing: true,
-		}).
-		Create(&rows)
+	// Without WHERE, SQLite cannot parse ON CONFLICT after INSERT ... SELECT.
+	result := r.db.WithContext(ctx).Exec(
+		`INSERT INTO feed_author_subscriptions (token_id, author_id, created_at)
+		 SELECT ?, value, ? FROM json_each(?) WHERE true
+		 ON CONFLICT DO NOTHING`,
+		batch.TokenID, batch.CreatedAt.UTC(), string(authorIDs),
+	)
 	if result.Error != nil {
 		return 0, fmt.Errorf("store: add feed author subscriptions: %w", result.Error)
 	}
@@ -126,11 +125,7 @@ func (r *FeedPullRequests) ChangedSinceByAuthors(ctx context.Context, query Feed
 	err := r.db.WithContext(ctx).
 		Where(`author_id IN (SELECT value FROM json_each(?))
 			AND repository IN (SELECT value FROM json_each(?))
-			AND (updated_at >= ? OR EXISTS (
-			SELECT 1 FROM feed_deliveries own_delivery WHERE own_delivery.token_id = ?
-			AND own_delivery.repository = feed_pull_requests.repository
-			AND own_delivery.number = feed_pull_requests.number
-			AND own_delivery.delivered_at >= ?))`, authorIDs, repositories, since, query.TokenID, since).
+			AND (updated_at >= ? OR `+ownDeliverySinceSQL+`)`, authorIDs, repositories, since, query.TokenID, since).
 		Order("updated_at, repository, number").
 		Find(&pullRequests).Error
 	if err != nil {

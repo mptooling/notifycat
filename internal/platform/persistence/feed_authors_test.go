@@ -47,8 +47,8 @@ func authorClaim(tokenID string, authorIDs []string, repositories ...string) per
 }
 
 type statementRecorder struct {
-	mutex      sync.Mutex
-	statements []string
+	mutex sync.Mutex
+	verbs []string
 }
 
 func (r *statementRecorder) LogMode(logger.LogLevel) logger.Interface { return r }
@@ -63,13 +63,13 @@ func (r *statementRecorder) Trace(_ context.Context, _ time.Time, statement func
 	sql, _ := statement()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	r.statements = append(r.statements, strings.Fields(sql)[0])
+	r.verbs = append(r.verbs, strings.Fields(sql)[0])
 }
 
-func (r *statementRecorder) verbs() []string {
+func (r *statementRecorder) recordedVerbs() []string {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	return append([]string{}, r.statements...)
+	return append([]string{}, r.verbs...)
 }
 
 func recordStatements(db *gorm.DB) (*gorm.DB, *statementRecorder) {
@@ -80,13 +80,22 @@ func recordStatements(db *gorm.DB) (*gorm.DB, *statementRecorder) {
 func TestFeedAuthorSubscriptions_AddKeepsExisting(t *testing.T) {
 	db := newFeedDB(t)
 
-	first := addAuthors(t, db, "t1", "a1", "a2")
-	second := addAuthors(t, db, "t1", "a2", "a3")
+	first := addAuthors(t, db, "t1", "a2", "a1")
+	second := addAuthors(t, db, "t1", "a1", "a3")
 
 	assert.Equal(t, 2, first)
 	assert.Equal(t, 1, second, "only inserted rows count")
-	assert.Equal(t, []string{"a1", "a2", "a3"}, listedAuthorIDs(t, db, "t1"))
+	assert.Equal(t, []string{"a2", "a1", "a3"}, listedAuthorIDs(t, db, "t1"), "listed in insert order, not by author id")
 	assert.Empty(t, listedAuthorIDs(t, db, "t2"))
+}
+
+func TestFeedAuthorSubscriptions_AddRepeatedAuthorStoresOneRow(t *testing.T) {
+	db := newFeedDB(t)
+
+	added := addAuthors(t, db, "t1", "a1", "a1")
+
+	assert.Equal(t, 1, added)
+	assert.Equal(t, []string{"a1"}, listedAuthorIDs(t, db, "t1"))
 }
 
 func TestFeedAuthorSubscriptions_AddEmptyBatch(t *testing.T) {
@@ -97,7 +106,7 @@ func TestFeedAuthorSubscriptions_AddEmptyBatch(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Zero(t, added)
-	assert.Empty(t, recorder.verbs())
+	assert.Empty(t, recorder.recordedVerbs())
 }
 
 func TestFeedAuthorSubscriptions_DeleteOnlyOwn(t *testing.T) {
@@ -163,6 +172,20 @@ func TestFeedDeliveries_ClaimAuthorsReturnsOnlyUndelivered(t *testing.T) {
 	assert.Equal(t, []string{"acme/api#1"}, pullRequestLabels(first))
 	assert.Empty(t, again)
 	assert.NotNil(t, again)
+}
+
+func TestFeedDeliveries_ClaimAuthorsOfSeveralAuthors(t *testing.T) {
+	db := newFeedDB(t)
+	upsertAll(t, persistence.NewFeedPullRequests(db),
+		authoredPullRequest("acme/api", 1, "a1", accessBaseTime),
+		authoredPullRequest("acme/api", 2, "a2", accessBaseTime),
+		authoredPullRequest("acme/api", 3, "a3", accessBaseTime),
+	)
+
+	claimed, err := persistence.NewFeedDeliveries(db).ClaimAuthors(context.Background(), authorClaim("t1", []string{"a1", "a2"}, "acme/api"))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acme/api#1", "acme/api#2"}, pullRequestLabels(claimed))
 }
 
 func TestFeedDeliveries_ClaimAuthorsOrdersByUpdatedAtRepositoryAndNumber(t *testing.T) {
@@ -239,9 +262,9 @@ func TestFeedDeliveries_ClaimAuthorsWritesFirstAndReadsOnlyWhatItInserted(t *tes
 	deliveries := persistence.NewFeedDeliveries(recordedDB)
 
 	claimed, claimErr := deliveries.ClaimAuthors(context.Background(), authorClaim("t1", []string{"a1"}, "acme/api"))
-	claimStatements := recorder.verbs()
+	claimStatements := recorder.recordedVerbs()
 	_, nothingErr := deliveries.ClaimAuthors(context.Background(), authorClaim("t1", []string{"a1"}, "acme/api"))
-	allStatements := recorder.verbs()
+	allStatements := recorder.recordedVerbs()
 
 	require.NoError(t, claimErr)
 	require.NoError(t, nothingErr)
@@ -331,7 +354,7 @@ func TestFeedDeliveries_ClaimAuthorsWithoutAuthorsOrRepositories(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotNil(t, claimed)
 			assert.Empty(t, claimed)
-			assert.Empty(t, recorder.verbs(), "an empty list returns before any statement")
+			assert.Empty(t, recorder.recordedVerbs(), "an empty list returns before any statement")
 			assert.Zero(t, countTable(t, db, "feed_deliveries", "1 = 1"))
 		})
 	}
@@ -387,7 +410,7 @@ func TestFeedPullRequests_ChangedSinceByAuthorsWithoutAuthorsOrRepositories(t *t
 			require.NoError(t, err)
 			assert.NotNil(t, changed)
 			assert.Empty(t, changed)
-			assert.Empty(t, recorder.verbs())
+			assert.Empty(t, recorder.recordedVerbs())
 		})
 	}
 }

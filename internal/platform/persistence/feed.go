@@ -224,6 +224,12 @@ func (r *FeedPullRequests) Repositories(ctx context.Context) ([]string, error) {
 	return repositories, nil
 }
 
+const ownDeliverySinceSQL = `EXISTS (
+	SELECT 1 FROM feed_deliveries own_delivery WHERE own_delivery.token_id = ?
+	AND own_delivery.repository = feed_pull_requests.repository
+	AND own_delivery.number = feed_pull_requests.number
+	AND own_delivery.delivered_at >= ?)`
+
 // ChangedSince returns pull requests of the repositories updated at or after since, or delivered to the token at or after since.
 func (r *FeedPullRequests) ChangedSince(ctx context.Context, query FeedSinceQuery) ([]FeedPullRequest, error) {
 	if len(query.Repositories) == 0 {
@@ -232,11 +238,7 @@ func (r *FeedPullRequests) ChangedSince(ctx context.Context, query FeedSinceQuer
 	since := query.Since.UTC()
 	var pullRequests []FeedPullRequest
 	err := r.db.WithContext(ctx).
-		Where(`repository IN ? AND (updated_at >= ? OR EXISTS (
-			SELECT 1 FROM feed_deliveries own_delivery WHERE own_delivery.token_id = ?
-			AND own_delivery.repository = feed_pull_requests.repository
-			AND own_delivery.number = feed_pull_requests.number
-			AND own_delivery.delivered_at >= ?))`, query.Repositories, since, query.TokenID, since).
+		Where("repository IN ? AND (updated_at >= ? OR "+ownDeliverySinceSQL+")", query.Repositories, since, query.TokenID, since).
 		Order("updated_at, repository, number").
 		Find(&pullRequests).Error
 	if err != nil {
