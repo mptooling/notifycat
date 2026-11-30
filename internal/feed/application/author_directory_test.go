@@ -931,3 +931,52 @@ func TestAuthorDirectory_ResolveNotFoundAfterARefreshSucceededAgainIsUnknown(t *
 	assert.Empty(t, lookup.Matches)
 	assert.Equal(t, 3, source.membersCallsFor("acme"))
 }
+
+func TestAuthorDirectory_ResolveStableIDInOtherCaseStoresTheCachedID(t *testing.T) {
+	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+	_, err := fixture.directory.List(context.Background(), "")
+	require.NoError(t, err)
+	typed := strings.ToUpper(carol.ID)
+
+	lookup, err := fixture.directory.Resolve(context.Background(), typed)
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.AuthorLookup{Value: typed, Matches: []domain.Author{carol}, Verified: true}, lookup)
+	assert.Empty(t, fixture.source.findByIDCalls)
+}
+
+func TestAuthorDirectory_ResolveStableIDInOtherCaseOutsideTheCache(t *testing.T) {
+	const typed = "557058:OUTSIDER"
+	outsider := domain.Author{ID: "557058:outsider", Nickname: "outsider"}
+	testCases := []struct {
+		name        string
+		hostErr     error
+		wantLookup  domain.AuthorLookup
+		wantComment string
+	}{
+		{
+			name:        "a verified lookup stores the host's ID",
+			wantLookup:  domain.AuthorLookup{Value: typed, Matches: []domain.Author{outsider}, Verified: true},
+			wantComment: "the host's ID is the stored one",
+		},
+		{
+			name:        "an unverified ID keeps the typed value",
+			hostErr:     sourceError("", domain.AuthorSourceFailureRequestFailed, 0),
+			wantLookup:  domain.AuthorLookup{Value: typed, Matches: []domain.Author{{ID: typed}}},
+			wantComment: "no case rule is assumed for an ID the host did not check",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := twoOrganizationsSource()
+			source.users[typed] = outsider
+			source.findByIDErr = testCase.hostErr
+			fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+			lookup, err := fixture.directory.Resolve(context.Background(), typed)
+
+			require.NoError(t, err)
+			assert.Equal(t, testCase.wantLookup, lookup, testCase.wantComment)
+		})
+	}
+}

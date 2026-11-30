@@ -137,6 +137,19 @@ func (directory *AuthorDirectory) Cached(ids []string) map[string]domain.Author 
 	return cached
 }
 
+func (directory *AuthorDirectory) cachedByIDInAnyCase(id string) (domain.Author, bool) {
+	directory.mutex.Lock()
+	defer directory.mutex.Unlock()
+	for _, entry := range directory.entries {
+		for _, author := range entry.members {
+			if strings.EqualFold(author.ID, id) {
+				return author, true
+			}
+		}
+	}
+	return domain.Author{}, false
+}
+
 type authorResolution struct {
 	directory     *AuthorDirectory
 	organizations []string
@@ -174,7 +187,7 @@ func (resolution *authorResolution) recordHostFailure(ctx context.Context, organ
 
 func (resolution *authorResolution) resolveStableID(ctx context.Context, id string) (domain.AuthorLookup, error) {
 	lookup := domain.AuthorLookup{Value: id}
-	if cached, found := resolution.directory.Cached([]string{id})[id]; found {
+	if cached, found := resolution.directory.cachedByIDInAnyCase(id); found {
 		lookup.Matches, lookup.Verified = []domain.Author{cached}, true
 		return lookup, nil
 	}
