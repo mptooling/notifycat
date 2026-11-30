@@ -86,8 +86,12 @@ func (feed *AuthorFeed) resolveScope(ctx context.Context, tokenID string, stored
 	if len(subscriptions) == 0 {
 		return authorScope{}, nil
 	}
+	excludedSet := make(map[string]bool, len(excluded))
+	for _, repository := range excluded {
+		excludedSet[repository] = true
+	}
 	repositories := slices.DeleteFunc(slices.Clone(feed.catalog.Configured(stored)), func(repository string) bool {
-		return slices.Contains(excluded, repository)
+		return excludedSet[repository]
 	})
 	authorIDs := make([]string, 0, len(subscriptions))
 	for _, subscription := range subscriptions {

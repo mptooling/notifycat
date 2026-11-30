@@ -980,3 +980,13 @@ func TestAuthorDirectory_ResolveStableIDInOtherCaseOutsideTheCache(t *testing.T)
 		})
 	}
 }
+
+func TestAuthorDirectory_CachedMatchesTheExactID(t *testing.T) {
+	fixture := newAuthorDirectoryFixture(twoOrganizationsSource(), twoOrganizationsCatalog())
+	_, err := fixture.directory.List(context.Background(), "")
+	require.NoError(t, err)
+
+	cached := fixture.directory.Cached([]string{strings.ToUpper(carol.ID), alice.ID})
+
+	assert.Equal(t, map[string]domain.Author{alice.ID: alice}, cached, "a stored ID in another case is not the member's ID")
+}

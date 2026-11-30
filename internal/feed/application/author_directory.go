@@ -31,10 +31,34 @@ type AuthorDirectory struct {
 var _ domain.AuthorDirectory = (*AuthorDirectory)(nil)
 
 type authorCacheEntry struct {
-	members   []domain.Author
-	truncated bool
-	fetchedAt time.Time
+	members    []domain.Author
+	truncated  bool
+	fetchedAt  time.Time
+	byID       map[string]domain.Author
+	byNickname map[string][]domain.Author
+	byName     map[string][]domain.Author
 }
+
+func newAuthorCacheEntry(members domain.OrganizationMembers, fetchedAt time.Time) authorCacheEntry {
+	entry := authorCacheEntry{
+		members:    members.Authors,
+		truncated:  members.Truncated,
+		fetchedAt:  fetchedAt,
+		byID:       make(map[string]domain.Author, len(members.Authors)),
+		byNickname: make(map[string][]domain.Author, len(members.Authors)),
+		byName:     make(map[string][]domain.Author, len(members.Authors)),
+	}
+	for _, author := range members.Authors {
+		entry.byID[strings.ToLower(author.ID)] = author
+		entry.byNickname[strings.ToLower(author.Nickname)] = append(entry.byNickname[strings.ToLower(author.Nickname)], author)
+		entry.byName[strings.ToLower(author.Name)] = append(entry.byName[strings.ToLower(author.Name)], author)
+	}
+	return entry
+}
+
+func nicknameIndex(entry authorCacheEntry) map[string][]domain.Author { return entry.byNickname }
+
+func nameIndex(entry authorCacheEntry) map[string][]domain.Author { return entry.byName }
 
 type organizationCacheState struct {
 	entry      authorCacheEntry
@@ -44,10 +68,27 @@ type organizationCacheState struct {
 }
 
 type organizationMemberLists struct {
-	authors    []domain.Author
+	entries    []authorCacheEntry
 	read       int
 	failed     int
 	incomplete bool
+}
+
+func (lists organizationMemberLists) authors() []domain.Author {
+	var authors []domain.Author
+	for _, entry := range lists.entries {
+		authors = append(authors, entry.members...)
+	}
+	return uniqueByID(authors)
+}
+
+func (lists organizationMemberLists) matching(index func(authorCacheEntry) map[string][]domain.Author, value string) []domain.Author {
+	key := strings.ToLower(value)
+	var matches []domain.Author
+	for _, entry := range lists.entries {
+		matches = append(matches, index(entry)[key]...)
+	}
+	return uniqueByID(matches)
 }
 
 func (lists organizationMemberLists) mayMissMembers() bool {
@@ -77,7 +118,7 @@ func (directory *AuthorDirectory) List(ctx context.Context, query string) ([]dom
 	if lists.read == 0 || ctx.Err() != nil {
 		return nil, domain.ErrAuthorDirectoryUnavailable
 	}
-	authors := lists.authors
+	authors := lists.authors()
 	if needle := strings.ToLower(strings.TrimSpace(query)); needle != "" {
 		authors = slices.DeleteFunc(authors, func(author domain.Author) bool {
 			return !strings.Contains(strings.ToLower(author.Nickname), needle) && !strings.Contains(strings.ToLower(author.Name), needle)
@@ -120,17 +161,14 @@ func (directory *AuthorDirectory) ResolveAll(ctx context.Context, values []strin
 
 // Cached implements domain.AuthorDirectory.
 func (directory *AuthorDirectory) Cached(ids []string) map[string]domain.Author {
-	wanted := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		wanted[id] = true
-	}
 	cached := make(map[string]domain.Author, len(ids))
 	directory.mutex.Lock()
 	defer directory.mutex.Unlock()
-	for _, entry := range directory.entries {
-		for _, author := range entry.members {
-			if wanted[author.ID] {
-				cached[author.ID] = author
+	for _, id := range ids {
+		for _, entry := range directory.entries {
+			if author, found := entry.byID[strings.ToLower(id)]; found && author.ID == id {
+				cached[id] = author
+				break
 			}
 		}
 	}
@@ -141,10 +179,8 @@ func (directory *AuthorDirectory) cachedByIDInAnyCase(id string) (domain.Author,
 	directory.mutex.Lock()
 	defer directory.mutex.Unlock()
 	for _, entry := range directory.entries {
-		for _, author := range entry.members {
-			if strings.EqualFold(author.ID, id) {
-				return author, true
-			}
+		if author, found := entry.byID[strings.ToLower(id)]; found {
+			return author, true
 		}
 	}
 	return domain.Author{}, false
@@ -254,9 +290,9 @@ func (resolution *authorResolution) resolveEmail(ctx context.Context, email stri
 func (resolution *authorResolution) resolveName(ctx context.Context, value string) (domain.AuthorLookup, error) {
 	lookup := domain.AuthorLookup{Value: value}
 	lists := resolution.directory.memberLists(ctx, resolution.organizations, !resolution.hostFailed)
-	matches := matchingAuthors(lists.authors, value, func(author domain.Author) string { return author.Nickname })
+	matches := lists.matching(nicknameIndex, value)
 	if len(matches) == 0 {
-		matches = matchingAuthors(lists.authors, value, func(author domain.Author) string { return author.Name })
+		matches = lists.matching(nameIndex, value)
 	}
 	if len(matches) > 0 {
 		lookup.Matches, lookup.Verified = matches, true
@@ -280,16 +316,6 @@ func (resolution *authorResolution) resolveName(ctx context.Context, value strin
 		return lookup, domain.ErrAuthorDirectoryUnavailable
 	}
 	return lookup, nil
-}
-
-func matchingAuthors(authors []domain.Author, value string, field func(domain.Author) string) []domain.Author {
-	var matches []domain.Author
-	for _, author := range authors {
-		if strings.EqualFold(field(author), value) {
-			matches = append(matches, author)
-		}
-	}
-	return matches
 }
 
 func (directory *AuthorDirectory) organizations() []string {
@@ -317,9 +343,8 @@ func (directory *AuthorDirectory) memberLists(ctx context.Context, organizations
 		}
 		lists.read++
 		lists.incomplete = lists.incomplete || entry.truncated || directory.outdatedAfterAFailedRefresh(organization, entry)
-		lists.authors = append(lists.authors, entry.members...)
+		lists.entries = append(lists.entries, entry)
 	}
-	lists.authors = uniqueByID(lists.authors)
 	return lists
 }
 
@@ -357,7 +382,7 @@ func (directory *AuthorDirectory) refresh(ctx context.Context, organization stri
 	if err != nil {
 		return directory.recordFailure(ctx, organization, err)
 	}
-	entry := authorCacheEntry{members: members.Authors, truncated: members.Truncated, fetchedAt: directory.clock.Now()}
+	entry := newAuthorCacheEntry(members, directory.clock.Now())
 	directory.mutex.Lock()
 	directory.entries[organization] = entry
 	delete(directory.failedAt, organization)
