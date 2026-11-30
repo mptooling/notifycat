@@ -212,7 +212,7 @@ func (resolution *authorResolution) resolve(ctx context.Context, value string) (
 }
 
 func (resolution *authorResolution) recordHostFailure(ctx context.Context, organization string, err error) {
-	if reason, _ := sourceFailure(err); reason == domain.AuthorSourceFailureNotFound {
+	if reason, _ := sourceFailure(err); reason == domain.AuthorSourceFailureNotFound || ctx.Err() != nil {
 		return
 	}
 	if !resolution.hostFailed {
@@ -303,9 +303,7 @@ func (resolution *authorResolution) resolveName(ctx context.Context, value strin
 	}
 	author, found, err := resolution.directory.source.FindByNickname(ctx, value)
 	if err != nil {
-		if ctx.Err() == nil {
-			resolution.recordHostFailure(ctx, "", err)
-		}
+		resolution.recordHostFailure(ctx, "", err)
 		return lookup, domain.ErrAuthorDirectoryUnavailable
 	}
 	if found {

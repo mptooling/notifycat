@@ -990,3 +990,16 @@ func TestAuthorDirectory_CachedMatchesTheExactID(t *testing.T) {
 
 	assert.Equal(t, map[string]domain.Author{alice.ID: alice}, cached, "a stored ID in another case is not the member's ID")
 }
+
+func TestAuthorDirectory_ADeadlineIsNotLoggedAsAHostFailure(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.findByIDWaits = true
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	_, err := fixture.directory.ResolveAll(ctx, []string{"{0b5d6a3e-0000-4000-8000-000000000006}"})
+
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	assert.NotContains(t, fixture.logs.String(), "feed author directory unavailable")
+}
