@@ -800,3 +800,80 @@ func TestAuthorDirectory_ResolveAfterTheDeadlineIsUnavailable(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable, "a name the old list does not hold is not unknown when the request ran out of time")
 	assert.Empty(t, lookups)
 }
+
+func TestAuthorDirectory_ResolveNameAsksTheHostWhenTheCacheHasNoMatch(t *testing.T) {
+	privateMember := domain.Author{ID: "557058:private", Nickname: "pat", Name: "Pat Private"}
+	testCases := []struct {
+		name          string
+		value         string
+		hostErr       error
+		failedMembers bool
+		wantErr       error
+		wantLookup    domain.AuthorLookup
+		wantHostCalls []string
+	}{
+		{
+			name:          "a cached match needs no host lookup",
+			value:         "bob",
+			wantLookup:    domain.AuthorLookup{Value: "bob", Matches: []domain.Author{bob}, Verified: true},
+			wantHostCalls: nil,
+		},
+		{
+			name:          "found by the host lookup",
+			value:         "pat",
+			wantLookup:    domain.AuthorLookup{Value: "pat", Matches: []domain.Author{privateMember}, Verified: true},
+			wantHostCalls: []string{"pat"},
+		},
+		{
+			name:          "found by the host lookup while an organization failed",
+			value:         "pat",
+			failedMembers: true,
+			wantLookup:    domain.AuthorLookup{Value: "pat", Matches: []domain.Author{privateMember}, Verified: true},
+			wantHostCalls: []string{"pat"},
+		},
+		{
+			name:          "not found and every list complete is unknown",
+			value:         "zed",
+			wantLookup:    domain.AuthorLookup{Value: "zed"},
+			wantHostCalls: []string{"zed"},
+		},
+		{
+			name:          "a host error is unavailable",
+			value:         "zed",
+			hostErr:       sourceError("", domain.AuthorSourceFailureRequestFailed, 0),
+			wantErr:       domain.ErrAuthorDirectoryUnavailable,
+			wantLookup:    domain.AuthorLookup{Value: "zed"},
+			wantHostCalls: []string{"zed"},
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := twoOrganizationsSource()
+			source.nicknames = map[string]domain.Author{privateMember.Nickname: privateMember}
+			source.findByNicknameErr = testCase.hostErr
+			if testCase.failedMembers {
+				source.membersErr["beta"] = sourceError("beta", domain.AuthorSourceFailureRequestFailed, 0)
+			}
+			fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+
+			lookup, err := fixture.directory.Resolve(context.Background(), testCase.value)
+
+			require.ErrorIs(t, err, testCase.wantErr)
+			assert.Equal(t, testCase.wantLookup, lookup)
+			assert.Equal(t, testCase.wantHostCalls, source.findByNicknameCalls)
+		})
+	}
+}
+
+func TestAuthorDirectory_AfterAHostFailureANameNotInTheCacheIsNotLookedUp(t *testing.T) {
+	source := twoOrganizationsSource()
+	source.findByIDErr = sourceError("", domain.AuthorSourceFailureRequestFailed, 0)
+	fixture := newAuthorDirectoryFixture(source, twoOrganizationsCatalog())
+	_, err := fixture.directory.List(context.Background(), "")
+	require.NoError(t, err)
+
+	_, err = fixture.directory.ResolveAll(context.Background(), []string{"557058:unchecked", "zed"})
+
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	assert.Empty(t, source.findByNicknameCalls)
+}

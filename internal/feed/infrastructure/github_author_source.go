@@ -27,6 +27,11 @@ func (*GitHubAuthorSource) FindByID(_ context.Context, _ string) (domain.Author,
 	return domain.Author{}, false, notSupportedError("")
 }
 
+// FindByNickname implements domain.AuthorSource.
+func (*GitHubAuthorSource) FindByNickname(context.Context, string) (domain.Author, bool, error) {
+	return domain.Author{}, false, notSupportedError("")
+}
+
 // FindByEmail implements domain.AuthorSource.
 func (*GitHubAuthorSource) FindByEmail(_ context.Context, organization, _ string) ([]domain.Author, error) {
 	return nil, notSupportedError(organization)

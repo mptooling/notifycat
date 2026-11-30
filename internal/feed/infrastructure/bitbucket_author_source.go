@@ -62,6 +62,11 @@ func (source *BitbucketAuthorSource) FindByID(ctx context.Context, id string) (d
 	return authors[0], true, nil
 }
 
+// FindByNickname implements domain.AuthorSource. Bitbucket has no lookup by nickname.
+func (*BitbucketAuthorSource) FindByNickname(context.Context, string) (domain.Author, bool, error) {
+	return domain.Author{}, false, nil
+}
+
 // FindByEmail implements domain.AuthorSource.
 func (source *BitbucketAuthorSource) FindByEmail(ctx context.Context, organization, email string) ([]domain.Author, error) {
 	if source.client == nil {

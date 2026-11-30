@@ -311,3 +311,14 @@ func TestBitbucketAuthorSource_WithoutClientIsNoToken(t *testing.T) {
 	}
 	assert.Equal(t, domain.AuthorIDFormStable, source.IDForm(aliceAccountID), "IDForm needs no client")
 }
+
+func TestBitbucketAuthorSource_FindByNicknameIsNoMatchWithoutARequest(t *testing.T) {
+	source, requests := newBitbucketSource(t, statusHandler(http.StatusOK))
+
+	author, found, err := source.FindByNickname(context.Background(), "alice")
+
+	require.NoError(t, err)
+	assert.False(t, found)
+	assert.Zero(t, author)
+	assert.Zero(t, requests.Load(), "Bitbucket has no lookup by nickname")
+}

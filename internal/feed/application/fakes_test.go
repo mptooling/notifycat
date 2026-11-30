@@ -542,6 +542,9 @@ type fakeAuthorSource struct {
 	releaseMembers      chan struct{}
 	callWithoutDeadline bool
 	findByIDWaits       bool
+	nicknames           map[string]domain.Author
+	findByNicknameErr   error
+	findByNicknameCalls []string
 }
 
 func newFakeAuthorSource() *fakeAuthorSource {
@@ -594,6 +597,17 @@ func (source *fakeAuthorSource) FindByID(ctx context.Context, id string) (domain
 		return domain.Author{}, false, source.findByIDErr
 	}
 	author, found := source.users[id]
+	return author, found, nil
+}
+
+func (source *fakeAuthorSource) FindByNickname(_ context.Context, nickname string) (domain.Author, bool, error) {
+	source.mutex.Lock()
+	defer source.mutex.Unlock()
+	source.findByNicknameCalls = append(source.findByNicknameCalls, nickname)
+	if source.findByNicknameErr != nil {
+		return domain.Author{}, false, source.findByNicknameErr
+	}
+	author, found := source.nicknames[nickname]
 	return author, found, nil
 }
 

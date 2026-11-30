@@ -141,6 +141,8 @@ type AuthorSource interface {
 	Members(ctx context.Context, organization string) (OrganizationMembers, error)
 	// FindByID returns the author with the host's account ID, or false when the host does not know it.
 	FindByID(ctx context.Context, id string) (Author, bool, error)
+	// FindByNickname returns the author with the nickname or login, or false when the host does not know it or has no such lookup.
+	FindByNickname(ctx context.Context, nickname string) (Author, bool, error)
 	// FindByEmail returns the members of the organization with the email. It refuses an email that could change the host query.
 	FindByEmail(ctx context.Context, organization, email string) ([]Author, error)
 	// IDForm says how the host treats the value as an author ID. It never calls the host.

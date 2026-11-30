@@ -241,10 +241,27 @@ func (resolution *authorResolution) resolveName(ctx context.Context, value strin
 	if len(matches) == 0 {
 		matches = matchingAuthors(lists.authors, value, func(author domain.Author) string { return author.Name })
 	}
-	if len(matches) == 0 && (lists.failed > 0 || lists.incomplete) {
+	if len(matches) > 0 {
+		lookup.Matches, lookup.Verified = matches, true
+		return lookup, nil
+	}
+	if resolution.hostFailed {
 		return lookup, domain.ErrAuthorDirectoryUnavailable
 	}
-	lookup.Matches, lookup.Verified = matches, len(matches) > 0
+	author, found, err := resolution.directory.source.FindByNickname(ctx, value)
+	if err != nil {
+		if ctx.Err() == nil {
+			resolution.recordHostFailure(ctx, "", err)
+		}
+		return lookup, domain.ErrAuthorDirectoryUnavailable
+	}
+	if found {
+		lookup.Matches, lookup.Verified = []domain.Author{author}, true
+		return lookup, nil
+	}
+	if lists.failed > 0 || lists.incomplete {
+		return lookup, domain.ErrAuthorDirectoryUnavailable
+	}
 	return lookup, nil
 }
 

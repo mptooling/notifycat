@@ -17,6 +17,7 @@ func TestGitHubAuthorSource_IsNotSupportedAndAcceptsNumericIDs(t *testing.T) {
 	_, membersErr := source.Members(context.Background(), "acme")
 	_, _, findByIDErr := source.FindByID(context.Background(), "12345")
 	_, findByEmailErr := source.FindByEmail(context.Background(), "acme", "alice@example.com")
+	_, _, findByNicknameErr := source.FindByNickname(context.Background(), "alice")
 
 	testCases := []struct {
 		name             string
@@ -26,6 +27,7 @@ func TestGitHubAuthorSource_IsNotSupportedAndAcceptsNumericIDs(t *testing.T) {
 		{"Members", membersErr, "acme"},
 		{"FindByID", findByIDErr, ""},
 		{"FindByEmail", findByEmailErr, "acme"},
+		{"FindByNickname", findByNicknameErr, ""},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
