@@ -274,6 +274,15 @@ func TestListWorkspaceMembers_RefusesANextPageOnAnotherPath(t *testing.T) {
 		{name: "same host, other path", next: func(baseURL string) string { return baseURL + "/anything/else?x=1" }},
 		{name: "same host, extra segments", next: func(baseURL string) string { return baseURL + "/workspaces/acme/x/members?page=2" }},
 		{name: "same host, no workspace", next: func(baseURL string) string { return baseURL + "/workspaces//members?page=2" }},
+		{name: "same host, other workspace", next: func(baseURL string) string { return baseURL + "/workspaces/other/members?page=2" }},
+		{name: "same host, dot dot", next: func(baseURL string) string { return baseURL + "/workspaces/../members?page=2" }},
+		{name: "same host, escaped dot dot", next: func(baseURL string) string { return baseURL + "/workspaces/%2e%2e/members?page=2" }},
+		{name: "same host, dot", next: func(baseURL string) string { return baseURL + "/workspaces/./members?page=2" }},
+		{name: "same host, escaped dot", next: func(baseURL string) string { return baseURL + "/workspaces/%2E/members?page=2" }},
+		{name: "same host, braced uuid too short", next: func(baseURL string) string { return baseURL + "/workspaces/%7B6a1b2c3d%7D/members?page=2" }},
+		{name: "same host, braced value that is not hex", next: func(baseURL string) string {
+			return baseURL + "/workspaces/%7Bzzzzzzzz-1111-4222-8333-444455556666%7D/members?page=2"
+		}},
 		{name: "relative, other path", next: func(string) string { return "/anything/else" }},
 		{name: "relative with two slashes", next: func(string) string { return "//evil.example/workspaces/acme/members" }},
 	}
@@ -292,7 +301,7 @@ func TestListWorkspaceMembers_RefusesANextPageOnAnotherPath(t *testing.T) {
 			_, err := client.ListWorkspaceMembers(context.Background(), "acme")
 
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "next page is not a members page of a workspace")
+			assert.Contains(t, err.Error(), "next page is not a members page of the workspace")
 			assert.Equal(t, int32(1), requests.Load(), "the credential goes only to the members path")
 		})
 	}
@@ -361,6 +370,27 @@ func TestListWorkspaceMembers_FollowsANextPageThatNamesTheWorkspaceByUUID(t *tes
 			next = `,"next":"` + serverURL + `/workspaces/%7B6a1b2c3d-1111-4222-8333-444455556666%7D/members?page=2"`
 		} else {
 			assert.Equal(t, "/workspaces/{6a1b2c3d-1111-4222-8333-444455556666}/members", r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"values":[`+memberJSON+`]`+next+`}`)
+	}))
+	defer server.Close()
+	serverURL = server.URL
+	client := bitbucket.NewClient(server.Client(), "tok", "", bitbucket.WithBaseURL(server.URL))
+
+	got, err := client.ListWorkspaceMembers(context.Background(), "acme")
+
+	require.NoError(t, err)
+	assert.Len(t, got.Members, 2)
+	assert.Equal(t, int32(2), requests.Load())
+}
+
+func TestListWorkspaceMembers_FollowsANextPageThatNamesTheWorkspaceInOtherCase(t *testing.T) {
+	var requests atomic.Int32
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		next := ""
+		if requests.Add(1) == 1 {
+			next = `,"next":"` + serverURL + `/WORKSPACES/Acme/Members?page=2"`
 		}
 		_, _ = io.WriteString(w, `{"values":[`+memberJSON+`]`+next+`}`)
 	}))

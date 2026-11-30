@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -14,10 +15,9 @@ const (
 	// MemberPageLen is the largest page size the workspace members list accepts.
 	MemberPageLen = 100
 	// MaxMemberPages bounds how many pages ListWorkspaceMembers reads.
-	MaxMemberPages = 50
-	// membersPathPrefix and membersPathSuffix enclose the one workspace segment, a slug or a braced uuid, of a members page path.
-	membersPathPrefix = "/workspaces/"
-	membersPathSuffix = "/members"
+	MaxMemberPages    = 50
+	workspacesSegment = "workspaces"
+	membersSegment    = "members"
 	// memberProbePageLen keeps the access check of ReadWorkspaceMembersPage small.
 	memberProbePageLen = 1
 	// memberPageMaxRespMiB allows about 40 KiB for each of the MemberPageLen entries of a page.
@@ -27,6 +27,8 @@ const (
 // ErrInvalidEmail is returned before any request when an email has a character
 // that could change the members filter.
 var ErrInvalidEmail = errors.New("bitbucket: email has a character the members filter cannot take")
+
+var bracedUUIDPattern = regexp.MustCompile(`^\{[0-9a-fA-F-]{36}\}$`)
 
 // Member is a Bitbucket user as the members and users endpoints return it.
 type Member struct {
@@ -55,7 +57,7 @@ func (c *Client) ListWorkspaceMembers(ctx context.Context, workspace string) (Wo
 			break
 		}
 		if pageNumber > 0 {
-			if err := c.requireMembersPage(next, method); err != nil {
+			if err := c.requireMembersPage(next, workspace, method); err != nil {
 				return WorkspaceMembers{}, err
 			}
 		}
@@ -142,7 +144,7 @@ func decodeMemberEntries(values json.RawMessage, method string) ([]Member, error
 	return members, nil
 }
 
-func (c *Client) requireMembersPage(target, method string) error {
+func (c *Client) requireMembersPage(target, workspace, method string) error {
 	if strings.HasPrefix(target, "/") {
 		target = c.baseURL + target
 	}
@@ -151,19 +153,31 @@ func (c *Client) requireMembersPage(target, method string) error {
 	if targetErr != nil || baseErr != nil || targetURL.Scheme != baseURL.Scheme || targetURL.Host != baseURL.Host {
 		return fmt.Errorf("bitbucket: %s: next page is on another host", method)
 	}
-	if !isMembersPath(targetURL.Path, strings.TrimSuffix(baseURL.Path, "/")) {
-		return fmt.Errorf("bitbucket: %s: next page is not a members page of a workspace", method)
+	if !isMembersPath(targetURL.Path, strings.TrimSuffix(baseURL.Path, "/"), workspace) {
+		return fmt.Errorf("bitbucket: %s: next page is not a members page of the workspace", method)
 	}
 	return nil
 }
 
-func isMembersPath(path, basePath string) bool {
-	prefix := basePath + membersPathPrefix
-	if len(path) <= len(prefix)+len(membersPathSuffix) ||
-		!strings.EqualFold(path[:len(prefix)], prefix) ||
-		!strings.EqualFold(path[len(path)-len(membersPathSuffix):], membersPathSuffix) {
+func isMembersPath(path, basePath, workspace string) bool {
+	relativePath, underBasePath := cutPrefixFold(path, basePath)
+	if !underBasePath {
 		return false
 	}
-	workspace := path[len(prefix) : len(path)-len(membersPathSuffix)]
-	return !strings.Contains(workspace, "/")
+	segments := strings.Split(relativePath, "/")
+	return len(segments) == 4 && segments[0] == "" &&
+		strings.EqualFold(segments[1], workspacesSegment) &&
+		isWorkspaceSegment(segments[2], workspace) &&
+		strings.EqualFold(segments[3], membersSegment)
+}
+
+func isWorkspaceSegment(segment, workspace string) bool {
+	return strings.EqualFold(segment, workspace) || bracedUUIDPattern.MatchString(segment)
+}
+
+func cutPrefixFold(value, prefix string) (string, bool) {
+	if len(value) < len(prefix) || !strings.EqualFold(value[:len(prefix)], prefix) {
+		return "", false
+	}
+	return value[len(prefix):], true
 }
