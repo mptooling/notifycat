@@ -98,7 +98,7 @@ func (store *fakeSubscriptionStore) Add(_ context.Context, request domain.NewSub
 		if exists {
 			continue
 		}
-		store.seed(repository)
+		store.seedOfType(request.Type, repository)
 		inserted++
 	}
 	return inserted, nil
@@ -286,7 +286,9 @@ func (store *fakeDeliveryStore) ClaimParty(_ context.Context, claim domain.Party
 
 type fakeAuthorSubscriptionStore struct {
 	subscriptions []domain.AuthorSubscription
+	addCalls      []domain.NewAuthorSubscriptions
 	listErr       error
+	addErr        error
 }
 
 func (store *fakeAuthorSubscriptionStore) seed(token string, authorIDs ...string) {
@@ -310,13 +312,65 @@ func (store *fakeAuthorSubscriptionStore) List(_ context.Context, token string) 
 	return listed, nil
 }
 
-func (*fakeAuthorSubscriptionStore) Add(context.Context, domain.NewAuthorSubscriptions) (int, error) {
-	return 0, errors.New("not used in this test")
+func (store *fakeAuthorSubscriptionStore) Add(_ context.Context, request domain.NewAuthorSubscriptions) (int, error) {
+	store.addCalls = append(store.addCalls, request)
+	if store.addErr != nil {
+		return 0, store.addErr
+	}
+	inserted := 0
+	for _, authorID := range request.AuthorIDs {
+		exists := slices.ContainsFunc(store.subscriptions, func(subscription domain.AuthorSubscription) bool {
+			return subscription.TokenID == request.TokenID && subscription.AuthorID == authorID
+		})
+		if exists {
+			continue
+		}
+		store.seed(request.TokenID, authorID)
+		inserted++
+	}
+	return inserted, nil
 }
 
-func (*fakeAuthorSubscriptionStore) Delete(context.Context, string, int64) (domain.AuthorSubscription, error) {
-	return domain.AuthorSubscription{}, errors.New("not used in this test")
+func (store *fakeAuthorSubscriptionStore) Delete(_ context.Context, token string, id int64) (domain.AuthorSubscription, error) {
+	for index, subscription := range store.subscriptions {
+		if subscription.TokenID == token && subscription.ID == id {
+			store.subscriptions = slices.Delete(store.subscriptions, index, index+1)
+			return subscription, nil
+		}
+	}
+	return domain.AuthorSubscription{}, domain.ErrSubscriptionNotFound
 }
+
+type fakeAuthorDirectory struct {
+	lookups      map[string]domain.AuthorLookup
+	resolveErr   error
+	resolveCalls []string
+}
+
+func (directory *fakeAuthorDirectory) know(typed string, authors ...domain.Author) {
+	if directory.lookups == nil {
+		directory.lookups = map[string]domain.AuthorLookup{}
+	}
+	directory.lookups[typed] = domain.AuthorLookup{Value: typed, Matches: authors, Verified: true}
+}
+
+func (directory *fakeAuthorDirectory) Resolve(_ context.Context, value string) (domain.AuthorLookup, error) {
+	directory.resolveCalls = append(directory.resolveCalls, value)
+	if directory.resolveErr != nil {
+		return domain.AuthorLookup{}, directory.resolveErr
+	}
+	lookup, known := directory.lookups[value]
+	if !known {
+		return domain.AuthorLookup{Value: value, Verified: true}, nil
+	}
+	return lookup, nil
+}
+
+func (*fakeAuthorDirectory) List(context.Context, string) ([]domain.Author, error) {
+	return nil, errors.New("not used in this test")
+}
+
+func (*fakeAuthorDirectory) Cached([]string) map[string]domain.Author { return nil }
 
 type fakeTargetFeed struct {
 	target       domain.SubscriptionTarget

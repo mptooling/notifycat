@@ -34,6 +34,7 @@ func TestModule_GraphResolves(t *testing.T) {
 		fx.NopLogger,
 		fx.Provide(
 			func() *persistence.FeedSubscriptions { return persistence.NewFeedSubscriptions(db) },
+			func() *persistence.FeedAuthorSubscriptions { return persistence.NewFeedAuthorSubscriptions(db) },
 			func() *persistence.FeedPullRequests { return persistence.NewFeedPullRequests(db) },
 			func() *persistence.FeedDeliveries { return persistence.NewFeedDeliveries(db) },
 			func() *persistence.FeedFetches { return persistence.NewFeedFetches(db) },

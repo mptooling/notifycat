@@ -3,6 +3,7 @@ package application_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,14 +13,40 @@ import (
 	"github.com/mptooling/notifycat/internal/feed/domain"
 )
 
-func subscriptionsWithLog(store *fakeSubscriptionStore) (*application.Subscriptions, *bytes.Buffer) {
+type subscriptionsFixture struct {
+	subscriptions *application.Subscriptions
+	repositories  *fakeSubscriptionStore
+	authorStore   *fakeAuthorSubscriptionStore
+	directory     *fakeAuthorDirectory
+	logs          *bytes.Buffer
+}
+
+func newSubscriptionsFixture() *subscriptionsFixture {
+	return newSubscriptionsFixtureWith(&fakeSubscriptionStore{})
+}
+
+func newSubscriptionsFixtureWith(repositories *fakeSubscriptionStore) *subscriptionsFixture {
 	logger, buffer := captureLogger()
-	return application.NewSubscriptions(domain.SubscriptionsParams{
-		Subscriptions: store,
-		Catalog:       &fakeCatalog{repositories: []string{"acme/api", "acme/web", "acme/ops"}},
-		Clock:         &fakeClock{now: now},
-		Logger:        logger,
-	}), buffer
+	fixture := &subscriptionsFixture{
+		repositories: repositories,
+		authorStore:  &fakeAuthorSubscriptionStore{},
+		directory:    &fakeAuthorDirectory{},
+		logs:         buffer,
+	}
+	fixture.subscriptions = application.NewSubscriptions(domain.SubscriptionsParams{
+		Subscriptions:       fixture.repositories,
+		AuthorSubscriptions: fixture.authorStore,
+		Authors:             fixture.directory,
+		Catalog:             &fakeCatalog{repositories: []string{"acme/api", "acme/web", "acme/ops"}},
+		Clock:               &fakeClock{now: now},
+		Logger:              logger,
+	})
+	return fixture
+}
+
+func subscriptionsWithLog(store *fakeSubscriptionStore) (*application.Subscriptions, *bytes.Buffer) {
+	fixture := newSubscriptionsFixtureWith(store)
+	return fixture.subscriptions, fixture.logs
 }
 
 func repositoriesOf(subscriptions []domain.Subscription) []string {
@@ -372,4 +399,431 @@ func TestSubscriptions_ChangeTypeStoreFailure(t *testing.T) {
 	_, err := subscriptions.ChangeType(t.Context(), subscriber, domain.TypeChange{Type: domain.SubscriptionTypeParty})
 
 	require.ErrorIs(t, err, storeErr)
+}
+
+var (
+	followedCarol = domain.Author{ID: "557058:carol", Nickname: "carol-nick", Name: "Carol"}
+	followedDave  = domain.Author{ID: "557058:dave", Nickname: "dave-nick", Name: "Dave"}
+	namesakeOne   = domain.Author{ID: "557058:sam-one", Nickname: "sam", Name: "Sam One"}
+	namesakeTwo   = domain.Author{ID: "557058:sam-two", Nickname: "sam", Name: "Sam Two"}
+)
+
+func authorIDsOf(subscriptions []domain.AuthorSubscription) []string {
+	authorIDs := make([]string, 0, len(subscriptions))
+	for _, subscription := range subscriptions {
+		authorIDs = append(authorIDs, subscription.AuthorID)
+	}
+	return authorIDs
+}
+
+func seedAuthorIDs(count int) []string {
+	authorIDs := make([]string, 0, count)
+	for index := range count {
+		authorIDs = append(authorIDs, fmt.Sprintf("557058:stored-%d", index))
+	}
+	return authorIDs
+}
+
+func TestSubscriptions_AddAuthorsByNickname(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("carol-nick", followedCarol)
+	fixture.directory.know("dave-nick", followedDave)
+
+	listed, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"carol-nick"}})
+
+	require.NoError(t, err)
+	require.Len(t, fixture.authorStore.addCalls, 1)
+	assert.Equal(t, domain.NewAuthorSubscriptions{TokenID: tokenID, AuthorIDs: []string{followedCarol.ID}, CreatedAt: now}, fixture.authorStore.addCalls[0])
+	assert.Equal(t, []string{followedCarol.ID}, authorIDsOf(listed.Authors))
+	assert.Empty(t, fixture.repositories.addCalls, "an authors-only request writes no repository")
+}
+
+func TestSubscriptions_AddRepositoriesAndAuthorsTogether(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("carol-nick", followedCarol)
+
+	listed, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{
+		Repositories: []string{"acme/api"}, Authors: []string{"carol-nick"}, Type: domain.SubscriptionTypeParty,
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acme/api"}, repositoriesOf(listed.Repositories))
+	assert.Equal(t, domain.SubscriptionTypeParty, listed.Repositories[0].Type)
+	assert.Equal(t, []string{followedCarol.ID}, authorIDsOf(listed.Authors))
+}
+
+func TestSubscriptions_AddAuthorsOnlyIgnoresType(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.repositories.seed("acme/web")
+	fixture.directory.know("carol-nick", followedCarol)
+
+	listed, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"carol-nick"}, Type: domain.SubscriptionTypeParty})
+
+	require.NoError(t, err)
+	assert.Empty(t, fixture.repositories.addCalls)
+	assert.Empty(t, fixture.repositories.setTypeCalls)
+	require.Len(t, listed.Repositories, 1)
+	assert.Equal(t, domain.SubscriptionTypeSolo, listed.Repositories[0].Type, "the type of an existing repository subscription stays")
+	assert.Equal(t, []string{followedCarol.ID}, authorIDsOf(listed.Authors))
+}
+
+func TestSubscriptions_AddAuthorsOnlyStillRejectsAnInvalidType(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("carol-nick", followedCarol)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"carol-nick"}, Type: "team"})
+
+	require.ErrorIs(t, err, domain.ErrInvalidType)
+	assert.Empty(t, fixture.directory.resolveCalls, "the type is checked before any lookup")
+	assert.Empty(t, fixture.authorStore.addCalls)
+}
+
+func TestSubscriptions_AddUnknownAuthorAddsNothing(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("carol-nick", followedCarol)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}, Authors: []string{"carol-nick", "bob"}})
+
+	var unknown *domain.UnknownAuthorsError
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, &domain.UnknownAuthorsError{Authors: []string{"bob"}}, unknown)
+	assert.Contains(t, unknown.Error(), "unknown authors", "the text names the rule")
+	assert.NotContains(t, unknown.Error(), "bob", "the text carries no typed value")
+	assert.Empty(t, fixture.repositories.addCalls, "a rejected request writes no repository")
+	assert.Empty(t, fixture.authorStore.addCalls, "a rejected request writes no author, also the known one")
+}
+
+func TestSubscriptions_AddUnknownAuthorsAreSorted(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"zed", "bob", "mia"}})
+
+	var unknown *domain.UnknownAuthorsError
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, []string{"bob", "mia", "zed"}, unknown.Authors)
+}
+
+func TestSubscriptions_AddAmbiguousAuthorListsCandidates(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("sam", namesakeOne, namesakeTwo)
+	fixture.directory.know("carol-nick", followedCarol)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}, Authors: []string{"sam", "carol-nick"}})
+
+	var ambiguous *domain.AmbiguousAuthorsError
+	require.ErrorAs(t, err, &ambiguous)
+	assert.Equal(t, []domain.AuthorMatch{{Query: "sam", Candidates: []domain.Author{namesakeOne, namesakeTwo}}}, ambiguous.Matches)
+	assert.Contains(t, ambiguous.Error(), "ambiguous authors", "the text names the rule")
+	assert.NotContains(t, ambiguous.Error(), "sam", "the text carries no typed value")
+	assert.Empty(t, fixture.repositories.addCalls)
+	assert.Empty(t, fixture.authorStore.addCalls)
+}
+
+func TestSubscriptions_AddAmbiguousAuthorsKeepRequestOrder(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("zoe", namesakeOne, namesakeTwo)
+	fixture.directory.know("amy", namesakeOne, namesakeTwo)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"zoe", "amy"}})
+
+	var ambiguous *domain.AmbiguousAuthorsError
+	require.ErrorAs(t, err, &ambiguous)
+	require.Len(t, ambiguous.Matches, 2)
+	assert.Equal(t, []string{"zoe", "amy"}, []string{ambiguous.Matches[0].Query, ambiguous.Matches[1].Query})
+}
+
+func TestSubscriptions_AddUnknownWinsOverAmbiguous(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("sam", namesakeOne, namesakeTwo)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"sam", "bob"}})
+
+	var unknown *domain.UnknownAuthorsError
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, []string{"bob"}, unknown.Authors)
+	var ambiguous *domain.AmbiguousAuthorsError
+	assert.NotErrorAs(t, err, &ambiguous)
+}
+
+func TestSubscriptions_AddWhenTheDirectoryIsUnavailableAddsNothing(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.resolveErr = domain.ErrAuthorDirectoryUnavailable
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}, Authors: []string{"carol-nick"}})
+
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	var unknown *domain.UnknownAuthorsError
+	assert.NotErrorAs(t, err, &unknown, "an unreadable directory is not an unknown author")
+	assert.Empty(t, fixture.repositories.addCalls)
+	assert.Empty(t, fixture.authorStore.addCalls)
+}
+
+func TestSubscriptions_AddWhenTheDirectoryFailsOtherwiseAddsNothing(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	directoryErr := errors.New("boom")
+	fixture.directory.resolveErr = directoryErr
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}, Authors: []string{"carol-nick"}})
+
+	require.ErrorIs(t, err, directoryErr)
+	assert.NotContains(t, err.Error(), "carol-nick", "the error carries no typed value")
+	assert.Empty(t, fixture.repositories.addCalls)
+	assert.Empty(t, fixture.authorStore.addCalls)
+}
+
+func TestSubscriptions_AddUnverifiedStableIDIsStored(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.lookups = map[string]domain.AuthorLookup{
+		"557058:zed": {Value: "557058:zed", Matches: []domain.Author{{ID: "557058:zed"}}, Verified: false},
+	}
+
+	listed, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"557058:zed"}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"557058:zed"}, authorIDsOf(listed.Authors))
+}
+
+func TestSubscriptions_AddTwoValuesForOneAuthorAddsOneRow(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("carol-nick", followedCarol)
+	fixture.directory.know(followedCarol.ID, followedCarol)
+
+	listed, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"carol-nick", followedCarol.ID}})
+
+	require.NoError(t, err)
+	require.Len(t, fixture.authorStore.addCalls, 1)
+	assert.Equal(t, []string{followedCarol.ID}, fixture.authorStore.addCalls[0].AuthorIDs)
+	assert.Equal(t, []string{followedCarol.ID}, authorIDsOf(listed.Authors))
+	assert.Contains(t, fixture.logs.String(), "count=1")
+}
+
+func TestSubscriptions_AddAuthorsNormalizeTheTypedValues(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("Carol-Nick", followedCarol)
+	fixture.directory.know("carol-nick", followedDave)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"  Carol-Nick ", "", "carol-nick", " "}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Carol-Nick"}, fixture.directory.resolveCalls, "the first spelling is the only lookup")
+	require.Len(t, fixture.authorStore.addCalls, 1)
+	assert.Equal(t, []string{followedCarol.ID}, fixture.authorStore.addCalls[0].AuthorIDs)
+}
+
+func TestSubscriptions_AddAuthorCap(t *testing.T) {
+	testCases := []struct {
+		name          string
+		storedAuthors int
+		storedRepos   int
+		requested     []string
+		wantErr       bool
+	}{
+		{name: "199 stored and 2 new", storedAuthors: 199, requested: []string{"carol-nick", "dave-nick"}, wantErr: true},
+		{name: "199 stored and 1 new", storedAuthors: 199, requested: []string{"carol-nick"}},
+		{name: "199 stored, 1 new and 1 already stored", storedAuthors: 199, requested: []string{"carol-nick", "stored-0"}},
+		{name: "199 stored and 1 new typed twice", storedAuthors: 199, requested: []string{"carol-nick", followedCarol.ID}},
+		{name: "200 repository subscriptions do not count", storedRepos: domain.MaxSubscriptionsPerToken, requested: []string{"carol-nick"}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newSubscriptionsFixture()
+			fixture.authorStore.seed(tokenID, seedAuthorIDs(testCase.storedAuthors)...)
+			for index := range testCase.storedRepos {
+				fixture.repositories.seed(fmt.Sprintf("acme/stored-%d", index))
+			}
+			fixture.directory.know("carol-nick", followedCarol)
+			fixture.directory.know(followedCarol.ID, followedCarol)
+			fixture.directory.know("dave-nick", followedDave)
+			fixture.directory.know("stored-0", domain.Author{ID: "557058:stored-0"})
+
+			listed, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: testCase.requested})
+
+			if testCase.wantErr {
+				require.ErrorIs(t, err, domain.ErrTooManyAuthorSubscriptions)
+				assert.Contains(t, err.Error(), "author", "the text names the rule")
+				assert.Empty(t, fixture.authorStore.addCalls)
+				return
+			}
+			require.NoError(t, err)
+			assert.LessOrEqual(t, len(listed.Authors), domain.MaxAuthorSubscriptionsPerToken)
+			assert.Contains(t, authorIDsOf(listed.Authors), followedCarol.ID)
+		})
+	}
+}
+
+func TestSubscriptions_AddAuthorCapRejectsBeforeAnyWrite(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.authorStore.seed(tokenID, seedAuthorIDs(domain.MaxAuthorSubscriptionsPerToken)...)
+	fixture.directory.know("carol-nick", followedCarol)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}, Authors: []string{"carol-nick"}})
+
+	require.ErrorIs(t, err, domain.ErrTooManyAuthorSubscriptions)
+	assert.Empty(t, fixture.repositories.addCalls, "the author cap rejects the request before the repository write")
+}
+
+func TestSubscriptions_AddRepositoryCapRejectsBeforeAnyWrite(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	for index := range domain.MaxSubscriptionsPerToken {
+		fixture.repositories.seed(fmt.Sprintf("acme/stored-%d", index))
+	}
+	fixture.directory.know("carol-nick", followedCarol)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}, Authors: []string{"carol-nick"}})
+
+	require.ErrorIs(t, err, domain.ErrTooManySubscriptions)
+	assert.Empty(t, fixture.authorStore.addCalls, "the repository cap rejects the request before the author write")
+}
+
+func TestSubscriptions_AddEmptyRepositoriesAndAuthorsIsNoRepositories(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{" "}, Authors: []string{""}})
+
+	require.ErrorIs(t, err, domain.ErrNoRepositories)
+	assert.Empty(t, fixture.directory.resolveCalls)
+}
+
+func TestSubscriptions_AddUnknownRepositoryDoesNotResolveAuthors(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("carol-nick", followedCarol)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/nope"}, Authors: []string{"carol-nick"}})
+
+	var unknown *domain.UnknownRepositoriesError
+	require.ErrorAs(t, err, &unknown)
+	assert.Empty(t, fixture.directory.resolveCalls, "the repository check runs before the directory is asked")
+	assert.Empty(t, fixture.authorStore.addCalls)
+}
+
+func TestSubscriptions_AddKeepsRepositoriesWhenTheAuthorWriteFails(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	writeErr := errors.New("boom")
+	fixture.authorStore.addErr = writeErr
+	fixture.directory.know("carol-nick", followedCarol)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}, Authors: []string{"carol-nick"}})
+
+	require.ErrorIs(t, err, writeErr)
+	assert.Equal(t, []string{"acme/api"}, repositoriesOf(fixture.repositories.subscriptions), "the repository write comes first and stays")
+	assert.NotContains(t, fixture.logs.String(), "feed author subscriptions added")
+}
+
+func TestSubscriptions_AddAlreadyFollowedAuthorWritesNothing(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.authorStore.seed(tokenID, followedCarol.ID)
+	fixture.directory.know("carol-nick", followedCarol)
+
+	listed, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"carol-nick"}})
+
+	require.NoError(t, err)
+	assert.Empty(t, fixture.authorStore.addCalls)
+	assert.Equal(t, []string{followedCarol.ID}, authorIDsOf(listed.Authors))
+	assert.NotContains(t, fixture.logs.String(), "feed author subscriptions added")
+}
+
+func TestSubscriptions_AddOnlyReadsTheTokensOwnAuthors(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.authorStore.seed("0123456789abcdef0123456789abcdef", seedAuthorIDs(domain.MaxAuthorSubscriptionsPerToken)...)
+	fixture.directory.know("carol-nick", followedCarol)
+
+	listed, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"carol-nick"}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{followedCarol.ID}, authorIDsOf(listed.Authors), "another token's authors neither count nor show")
+}
+
+func TestSubscriptions_AddAuthorsLogsIDsOnly(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.directory.know("carol-nick", followedCarol)
+
+	_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: []string{"carol-nick"}})
+
+	require.NoError(t, err)
+	logged := fixture.logs.String()
+	assert.Contains(t, logged, "feed author subscriptions added")
+	assert.Contains(t, logged, "user=alice")
+	assert.Contains(t, logged, "token_id="+tokenID)
+	assert.Contains(t, logged, "count=1")
+	assert.NotContains(t, logged, "carol-nick", "a typed value never reaches a log")
+	assert.NotContains(t, logged, "Carol", "a name never reaches a log")
+}
+
+func TestSubscriptions_ListReturnsAuthors(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.authorStore.seed(tokenID, followedCarol.ID)
+	fixture.authorStore.seed("0123456789abcdef0123456789abcdef", followedDave.ID)
+
+	listed, err := fixture.subscriptions.List(t.Context(), subscriber)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{followedCarol.ID}, authorIDsOf(listed.Authors))
+}
+
+func TestSubscriptions_ListWithoutAuthorsIsAnEmptyList(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+
+	listed, err := fixture.subscriptions.List(t.Context(), subscriber)
+
+	require.NoError(t, err)
+	assert.NotNil(t, listed.Authors, "the response shows [] and not null")
+	assert.Empty(t, listed.Authors)
+}
+
+func TestSubscriptions_ListAuthorStoreFailure(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	storeErr := errors.New("boom")
+	fixture.authorStore.listErr = storeErr
+
+	_, err := fixture.subscriptions.List(t.Context(), subscriber)
+
+	require.ErrorIs(t, err, storeErr)
+}
+
+func TestSubscriptions_ChangeTypeReturnsAuthorsToo(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.repositories.seed("acme/api")
+	fixture.authorStore.seed(tokenID, followedCarol.ID)
+
+	listed, err := fixture.subscriptions.ChangeType(t.Context(), subscriber, domain.TypeChange{Type: domain.SubscriptionTypeParty})
+
+	require.NoError(t, err)
+	assert.Equal(t, domain.SubscriptionTypeParty, listed.Repositories[0].Type)
+	assert.Equal(t, []string{followedCarol.ID}, authorIDsOf(listed.Authors))
+}
+
+func TestSubscriptions_RemoveAuthor(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.authorStore.seed(tokenID, followedCarol.ID, followedDave.ID)
+
+	err := fixture.subscriptions.RemoveAuthor(t.Context(), subscriber, 2)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{followedCarol.ID}, authorIDsOf(fixture.authorStore.subscriptions))
+	logged := fixture.logs.String()
+	assert.Contains(t, logged, "feed author subscription removed")
+	assert.Contains(t, logged, "user=alice")
+	assert.Contains(t, logged, "token_id="+tokenID)
+	assert.Contains(t, logged, "author_id="+followedDave.ID)
+}
+
+func TestSubscriptions_RemoveAuthorOfAnotherTokenIsNotFound(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.authorStore.seed("0123456789abcdef0123456789abcdef", followedCarol.ID)
+
+	err := fixture.subscriptions.RemoveAuthor(t.Context(), subscriber, 1)
+
+	require.ErrorIs(t, err, domain.ErrSubscriptionNotFound)
+	assert.Len(t, fixture.authorStore.subscriptions, 1, "another token's subscription stays")
+	assert.NotContains(t, fixture.logs.String(), "feed author subscription removed")
+}
+
+func TestSubscriptions_RemoveAuthorIgnoresARepositorySubscriptionWithTheSameID(t *testing.T) {
+	fixture := newSubscriptionsFixture()
+	fixture.repositories.seed("acme/api")
+
+	err := fixture.subscriptions.RemoveAuthor(t.Context(), subscriber, 1)
+
+	require.ErrorIs(t, err, domain.ErrSubscriptionNotFound)
+	assert.Len(t, fixture.repositories.subscriptions, 1)
 }

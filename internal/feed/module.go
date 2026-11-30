@@ -13,13 +13,14 @@ import (
 )
 
 // Module binds the feed ports to their adapters and the use cases. It
-// expects the composition root to supply *persistence.FeedSubscriptions,
+// expects the composition root to supply *persistence.FeedSubscriptions, *persistence.FeedAuthorSubscriptions,
 // *persistence.FeedPullRequests, *persistence.FeedDeliveries, *persistence.FeedFetches,
 // routingdomain.EntryLister, routingdomain.PartyRules, routingdomain.ChangedFilesReader
 // (nil when no read token is set) and a *slog.Logger.
 var Module = fx.Module("feed",
 	fx.Provide(
 		fx.Annotate(infrastructure.NewSubscriptionRepo, fx.As(new(domain.SubscriptionStore))),
+		fx.Annotate(infrastructure.NewAuthorSubscriptionRepo, fx.As(new(domain.AuthorSubscriptionStore))),
 		fx.Annotate(infrastructure.NewPullRequestRepo, fx.As(new(domain.PullRequestStore))),
 		fx.Annotate(infrastructure.NewDeliveryRepo, fx.As(new(domain.DeliveryStore))),
 		fx.Annotate(infrastructure.NewFetchRepo, fx.As(new(domain.FetchStore))),
@@ -37,18 +38,20 @@ var Module = fx.Module("feed",
 
 type subscriptionsParams struct {
 	fx.In
-	Subscriptions domain.SubscriptionStore
-	Catalog       domain.RepositoryCatalog
-	Clock         domain.Clock
-	Logger        *slog.Logger
+	Subscriptions       domain.SubscriptionStore
+	AuthorSubscriptions domain.AuthorSubscriptionStore
+	Catalog             domain.RepositoryCatalog
+	Clock               domain.Clock
+	Logger              *slog.Logger
 }
 
 func provideSubscriptions(params subscriptionsParams) *application.Subscriptions {
 	return application.NewSubscriptions(domain.SubscriptionsParams{
-		Subscriptions: params.Subscriptions,
-		Catalog:       params.Catalog,
-		Clock:         params.Clock,
-		Logger:        params.Logger,
+		Subscriptions:       params.Subscriptions,
+		AuthorSubscriptions: params.AuthorSubscriptions,
+		Catalog:             params.Catalog,
+		Clock:               params.Clock,
+		Logger:              params.Logger,
 	})
 }
 
