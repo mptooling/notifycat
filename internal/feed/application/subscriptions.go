@@ -106,8 +106,12 @@ func (subscriptions *Subscriptions) planAdd(ctx context.Context, subscriber doma
 		subscriptionType: subscriptionType,
 		repositories:     newRepositories,
 		authorIDs:        newAuthorIDs,
-		notVerifiedIDs:   resolved.notVerifiedIDs,
+		notVerifiedIDs:   onlyIn(resolved.notVerifiedIDs, newAuthorIDs),
 	}, nil
+}
+
+func onlyIn(authorIDs, kept []string) []string {
+	return slices.DeleteFunc(slices.Clone(authorIDs), func(authorID string) bool { return !slices.Contains(kept, authorID) })
 }
 
 func requestedType(request domain.SubscriptionRequest) (domain.SubscriptionType, error) {

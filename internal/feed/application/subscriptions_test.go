@@ -913,6 +913,38 @@ func TestSubscriptions_AddLogsOneUnverifiedLineWithTheToken(t *testing.T) {
 	assert.NotContains(t, logged, followedCarol.ID+"]", "a verified author is not listed")
 }
 
+func TestSubscriptions_AddLogsOnlyTheUnverifiedAuthorsItAdds(t *testing.T) {
+	testCases := []struct {
+		name        string
+		typed       []string
+		wantLogLine string
+		wantNoLine  bool
+	}{
+		{name: "every unverified author is already followed", typed: []string{"557058:zed"}, wantNoLine: true},
+		{name: "one followed and one new unverified author", typed: []string{"557058:zed", "557058:yan"}, wantLogLine: `author_ids=[557058:yan]`},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newSubscriptionsFixture()
+			fixture.authorStore.seed(tokenID, "557058:zed")
+			fixture.directory.notVerified("557058:zed")
+			fixture.directory.notVerified("557058:yan")
+
+			_, err := fixture.subscriptions.Add(t.Context(), subscriber, domain.SubscriptionRequest{Authors: testCase.typed})
+
+			require.NoError(t, err)
+			logged := fixture.logs.String()
+			if testCase.wantNoLine {
+				assert.NotContains(t, logged, "feed author not verified", "an author the token already follows is not a new unverified subscription")
+				return
+			}
+			assert.Equal(t, 1, strings.Count(logged, "feed author not verified"))
+			assert.Contains(t, logged, testCase.wantLogLine)
+			assert.NotContains(t, logged, "557058:zed", "an author the token already follows is not logged")
+		})
+	}
+}
+
 func TestSubscriptions_AddRefusedRequestLogsNoUnverifiedLine(t *testing.T) {
 	fixture := newSubscriptionsFixture()
 	fixture.directory.notVerified("557058:zed")
