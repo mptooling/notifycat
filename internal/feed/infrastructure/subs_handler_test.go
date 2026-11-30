@@ -491,3 +491,15 @@ func TestSubsHandler_RemoveAuthorNoPrincipalIs401(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
 	assert.Zero(t, fixture.subscriptions.removeAuthorCalls)
 }
+
+func TestSubsHandler_AddRunsUnderTheAuthorDeadline(t *testing.T) {
+	const authorRequestTimeout = time.Minute
+	fixture := newFeedFixtureWithAuthorTimeout(authorRequestTimeout)
+	started := time.Now()
+
+	recorder := fixture.do(http.MethodPost, "/api/v1/subs", `{"authors":["alice"]}`)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.True(t, fixture.subscriptions.addHasDeadline)
+	assert.WithinDuration(t, started.Add(authorRequestTimeout), fixture.subscriptions.addDeadline, time.Second)
+}

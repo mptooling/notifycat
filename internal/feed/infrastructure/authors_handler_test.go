@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -99,4 +100,16 @@ func TestAuthorsHandler_NoPrincipalIs401(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
 	assert.JSONEq(t, `{"error":"unauthorized"}`, recorder.Body.String())
 	assert.Zero(t, fixture.authors.listCalls)
+}
+
+func TestAuthorsHandler_SlowDirectoryGives503(t *testing.T) {
+	fixture := newFeedFixtureWithAuthorTimeout(20 * time.Millisecond)
+	fixture.authors.waitsForDeadline = true
+	started := time.Now()
+
+	recorder := fixture.do(http.MethodGet, "/api/v1/authors", "")
+
+	assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	assert.JSONEq(t, `{"error":"author_directory_unavailable"}`, recorder.Body.String())
+	assert.Less(t, time.Since(started), time.Second, "the request ends at its deadline")
 }

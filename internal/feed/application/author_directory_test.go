@@ -765,3 +765,38 @@ func TestAuthorDirectory_AForbiddenEmailFilterDoesNotStopHostCalls(t *testing.T)
 	assert.Len(t, source.findByEmailKey, 4, "a forbidden filter is an answer, so every organization is asked")
 	assert.Equal(t, []string{carol.ID}, source.findByIDCalls)
 }
+
+func directoryWithARefreshThatWaits(t *testing.T) authorDirectoryFixture {
+	t.Helper()
+	source := newFakeAuthorSource()
+	source.members["acme"] = domain.OrganizationMembers{Authors: []domain.Author{alice, bob}}
+	fixture := newAuthorDirectoryFixture(source, &fakeCatalog{repositories: []string{"acme/api"}})
+	_, err := fixture.directory.List(context.Background(), "")
+	require.NoError(t, err)
+	fixture.clock.advance(authorCacheTTL)
+	source.releaseMembers = make(chan struct{})
+	t.Cleanup(func() { close(source.releaseMembers) })
+	return fixture
+}
+
+func TestAuthorDirectory_ListAfterTheDeadlineIsUnavailable(t *testing.T) {
+	fixture := directoryWithARefreshThatWaits(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	authors, err := fixture.directory.List(ctx, "")
+
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable)
+	assert.Empty(t, authors)
+}
+
+func TestAuthorDirectory_ResolveAfterTheDeadlineIsUnavailable(t *testing.T) {
+	fixture := directoryWithARefreshThatWaits(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	lookups, err := fixture.directory.ResolveAll(ctx, []string{"zed"})
+
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable, "a name the old list does not hold is not unknown when the request ran out of time")
+	assert.Empty(t, lookups)
+}

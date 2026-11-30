@@ -422,6 +422,8 @@ func buildServer(cfg config.Config, mux *http.ServeMux) *http.Server {
 	return newHardenedServer(cfg.Addr, mux)
 }
 
+const serverWriteTimeout = 15 * time.Second
+
 // newHardenedServer builds an HTTP server with notifycat's hardened timeouts.
 func newHardenedServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
@@ -429,7 +431,7 @@ func newHardenedServer(addr string, handler http.Handler) *http.Server {
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      15 * time.Second,
+		WriteTimeout:      serverWriteTimeout,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 14, // 16 KiB
 	}

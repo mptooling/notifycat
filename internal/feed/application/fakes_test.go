@@ -541,6 +541,7 @@ type fakeAuthorSource struct {
 	findByEmailKey      []emailKey
 	releaseMembers      chan struct{}
 	callWithoutDeadline bool
+	findByIDWaits       bool
 }
 
 func newFakeAuthorSource() *fakeAuthorSource {
@@ -581,10 +582,14 @@ func (source *fakeAuthorSource) Members(ctx context.Context, organization string
 	return members, nil
 }
 
-func (source *fakeAuthorSource) FindByID(_ context.Context, id string) (domain.Author, bool, error) {
+func (source *fakeAuthorSource) FindByID(ctx context.Context, id string) (domain.Author, bool, error) {
 	source.mutex.Lock()
 	defer source.mutex.Unlock()
 	source.findByIDCalls = append(source.findByIDCalls, id)
+	if source.findByIDWaits {
+		<-ctx.Done()
+		return domain.Author{}, false, &domain.AuthorSourceError{Reason: domain.AuthorSourceFailureRequestFailed}
+	}
 	if source.findByIDErr != nil {
 		return domain.Author{}, false, source.findByIDErr
 	}

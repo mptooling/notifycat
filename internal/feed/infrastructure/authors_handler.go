@@ -1,9 +1,11 @@
 package infrastructure
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/mptooling/notifycat/internal/feed/domain"
 	"github.com/mptooling/notifycat/internal/platform/httpx"
@@ -20,8 +22,9 @@ type listAuthorsResponse struct {
 }
 
 type authorsHandler struct {
-	authors domain.AuthorDirectory
-	logger  *slog.Logger
+	authors              domain.AuthorDirectory
+	logger               *slog.Logger
+	authorRequestTimeout time.Duration
 }
 
 func (handler *authorsHandler) list(w http.ResponseWriter, request *http.Request) {
@@ -29,7 +32,9 @@ func (handler *authorsHandler) list(w http.ResponseWriter, request *http.Request
 		writeUnauthorized(w)
 		return
 	}
-	authors, err := handler.authors.List(request.Context(), request.URL.Query().Get(domain.AuthorQueryParameter))
+	ctx, cancel := context.WithTimeout(request.Context(), handler.authorRequestTimeout)
+	defer cancel()
+	authors, err := handler.authors.List(ctx, request.URL.Query().Get(domain.AuthorQueryParameter))
 	if errors.Is(err, domain.ErrAuthorDirectoryUnavailable) {
 		httpx.WriteError(w, http.StatusServiceUnavailable, string(domain.ErrorCodeAuthorDirectoryUnavailable))
 		return

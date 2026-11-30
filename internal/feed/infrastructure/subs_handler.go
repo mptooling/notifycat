@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/mptooling/notifycat/internal/feed/domain"
 	"github.com/mptooling/notifycat/internal/platform/httpx"
@@ -65,9 +66,10 @@ type repositoriesErrorResponse struct {
 }
 
 type subsHandler struct {
-	subscriptions domain.Subscriptions
-	authors       domain.AuthorDirectory
-	logger        *slog.Logger
+	subscriptions        domain.Subscriptions
+	authors              domain.AuthorDirectory
+	logger               *slog.Logger
+	authorRequestTimeout time.Duration
 }
 
 func (handler *subsHandler) list(w http.ResponseWriter, request *http.Request) {
@@ -95,7 +97,9 @@ func (handler *subsHandler) add(w http.ResponseWriter, request *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, string(domain.ErrorCodeInvalidBody))
 		return
 	}
-	subscriptions, err := handler.subscriptions.Add(request.Context(), subscriber, domain.SubscriptionRequest{
+	ctx, cancel := context.WithTimeout(request.Context(), handler.authorRequestTimeout)
+	defer cancel()
+	subscriptions, err := handler.subscriptions.Add(ctx, subscriber, domain.SubscriptionRequest{
 		Repositories: body.Repositories,
 		Authors:      body.Authors,
 		Type:         domain.SubscriptionType(body.Type),

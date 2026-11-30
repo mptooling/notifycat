@@ -302,8 +302,9 @@ type AuthorFeedParams struct {
 
 // RoutesParams are the dependencies of the feed routes.
 type RoutesParams struct {
-	Subscriptions Subscriptions
-	PullRequests  PullRequests
-	Authors       AuthorDirectory
-	Logger        *slog.Logger
+	Subscriptions        Subscriptions
+	PullRequests         PullRequests
+	Authors              AuthorDirectory
+	Logger               *slog.Logger
+	AuthorRequestTimeout time.Duration
 }

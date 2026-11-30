@@ -356,3 +356,9 @@ func TestProvideAuthorDirectorySettings(t *testing.T) {
 
 	assert.Equal(t, 90*time.Minute, settings.CacheTTL)
 }
+
+func TestAuthorRequestTimeoutEndsBeforeTheServerWriteTimeout(t *testing.T) {
+	server := newHardenedServer(":0", http.NewServeMux())
+
+	assert.Less(t, feeddomain.AuthorRequestTimeout, server.WriteTimeout, "the client gets a 503 before the server closes the connection")
+}

@@ -70,7 +70,7 @@ func (directory *AuthorDirectory) List(ctx context.Context, query string) ([]dom
 		return []domain.Author{}, nil
 	}
 	lists := directory.memberLists(ctx, organizations, true)
-	if lists.read == 0 {
+	if lists.read == 0 || ctx.Err() != nil {
 		return nil, domain.ErrAuthorDirectoryUnavailable
 	}
 	authors := lists.authors
@@ -108,6 +108,9 @@ func (directory *AuthorDirectory) ResolveAll(ctx context.Context, values []strin
 		}
 		lookups = append(lookups, lookup)
 	}
+	if ctx.Err() != nil {
+		return nil, domain.ErrAuthorDirectoryUnavailable
+	}
 	return lookups, nil
 }
 
@@ -140,9 +143,12 @@ func (resolution *authorResolution) resolve(ctx context.Context, value string) (
 	if value == "" || len(resolution.organizations) == 0 {
 		return domain.AuthorLookup{Value: value}, nil
 	}
+	if ctx.Err() != nil {
+		return domain.AuthorLookup{Value: value}, domain.ErrAuthorDirectoryUnavailable
+	}
 	switch resolution.directory.source.IDForm(value) {
 	case domain.AuthorIDFormStable:
-		return resolution.resolveStableID(ctx, value), nil
+		return resolution.resolveStableID(ctx, value)
 	case domain.AuthorIDFormAlias:
 		return resolution.resolveAlias(ctx, value)
 	}
@@ -162,25 +168,27 @@ func (resolution *authorResolution) recordHostFailure(ctx context.Context, organ
 	resolution.hostFailed = true
 }
 
-func (resolution *authorResolution) resolveStableID(ctx context.Context, id string) domain.AuthorLookup {
+func (resolution *authorResolution) resolveStableID(ctx context.Context, id string) (domain.AuthorLookup, error) {
 	lookup := domain.AuthorLookup{Value: id}
 	if cached, found := resolution.directory.Cached([]string{id})[id]; found {
 		lookup.Matches, lookup.Verified = []domain.Author{cached}, true
-		return lookup
+		return lookup, nil
 	}
 	if resolution.hostFailed {
 		lookup.Matches = []domain.Author{{ID: id}}
-		return lookup
+		return lookup, nil
 	}
 	author, found, err := resolution.directory.source.FindByID(ctx, id)
 	switch {
+	case err != nil && ctx.Err() != nil:
+		return lookup, domain.ErrAuthorDirectoryUnavailable
 	case err != nil:
 		resolution.recordHostFailure(ctx, "", err)
 		lookup.Matches = []domain.Author{{ID: id}}
 	case found:
 		lookup.Matches, lookup.Verified = []domain.Author{author}, true
 	}
-	return lookup
+	return lookup, nil
 }
 
 func (resolution *authorResolution) resolveAlias(ctx context.Context, alias string) (domain.AuthorLookup, error) {

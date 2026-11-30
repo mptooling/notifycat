@@ -2,10 +2,12 @@ package application_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -831,6 +833,7 @@ func TestSubscriptions_RemoveAuthorIgnoresARepositorySubscriptionWithTheSameID(t
 
 type directoryBackedFixture struct {
 	subscriptions *application.Subscriptions
+	repositories  *fakeSubscriptionStore
 	authorStore   *fakeAuthorSubscriptionStore
 	source        *fakeAuthorSource
 	logs          *bytes.Buffer
@@ -841,6 +844,7 @@ func newDirectoryBackedFixture(source *fakeAuthorSource) directoryBackedFixture 
 	catalog := &fakeCatalog{repositories: []string{"acme/api"}}
 	clock := &fakeClock{now: now}
 	authorStore := &fakeAuthorSubscriptionStore{}
+	repositories := &fakeSubscriptionStore{}
 	directory := application.NewAuthorDirectory(domain.AuthorDirectoryParams{
 		Source:   source,
 		Catalog:  catalog,
@@ -849,14 +853,14 @@ func newDirectoryBackedFixture(source *fakeAuthorSource) directoryBackedFixture 
 		Logger:   logger,
 	})
 	subscriptions := application.NewSubscriptions(domain.SubscriptionsParams{
-		Subscriptions:       &fakeSubscriptionStore{},
+		Subscriptions:       repositories,
 		AuthorSubscriptions: authorStore,
 		Authors:             directory,
 		Catalog:             catalog,
 		Clock:               clock,
 		Logger:              logger,
 	})
-	return directoryBackedFixture{subscriptions: subscriptions, authorStore: authorStore, source: source, logs: logs}
+	return directoryBackedFixture{subscriptions: subscriptions, repositories: repositories, authorStore: authorStore, source: source, logs: logs}
 }
 
 func TestSubscriptions_AddMoreThanFiftyAuthorsCallsNoHost(t *testing.T) {
@@ -917,4 +921,21 @@ func TestSubscriptions_AddRefusedRequestLogsNoUnverifiedLine(t *testing.T) {
 	var unknown *domain.UnknownAuthorsError
 	require.ErrorAs(t, err, &unknown)
 	assert.NotContains(t, fixture.logs.String(), "feed author not verified", "an ID that is not stored is not logged")
+}
+
+func TestSubscriptions_AddDeadlineDuringResolveWritesNothing(t *testing.T) {
+	source := newFakeAuthorSource()
+	source.findByIDWaits = true
+	fixture := newDirectoryBackedFixture(source)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	_, err := fixture.subscriptions.Add(ctx, subscriber, domain.SubscriptionRequest{Repositories: []string{"acme/api"}, Authors: []string{"557058:slow"}})
+
+	require.ErrorIs(t, err, domain.ErrAuthorDirectoryUnavailable, "a deadline is never a host failure that keeps the ID unverified")
+	assert.Empty(t, fixture.repositories.addCalls)
+	assert.Empty(t, fixture.authorStore.addCalls)
+	logs := fixture.logs.String()
+	assert.NotContains(t, logs, "feed author not verified")
+	assert.NotContains(t, logs, "feed author directory unavailable", "a deadline is not logged as a host failure")
 }

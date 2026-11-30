@@ -35,6 +35,9 @@ type fakeSubscriptions struct {
 
 	removeAuthorCalls int
 	gotAuthorID       int64
+
+	addDeadline    time.Time
+	addHasDeadline bool
 }
 
 func (fake *fakeSubscriptions) List(_ context.Context, subscriber domain.Subscriber) (domain.SubscriptionList, error) {
@@ -43,8 +46,9 @@ func (fake *fakeSubscriptions) List(_ context.Context, subscriber domain.Subscri
 	return domain.SubscriptionList{Repositories: fake.subscriptions, Authors: fake.authorSubscriptions}, fake.err
 }
 
-func (fake *fakeSubscriptions) Add(_ context.Context, subscriber domain.Subscriber, request domain.SubscriptionRequest) (domain.SubscriptionList, error) {
+func (fake *fakeSubscriptions) Add(ctx context.Context, subscriber domain.Subscriber, request domain.SubscriptionRequest) (domain.SubscriptionList, error) {
 	fake.addCalls++
+	fake.addDeadline, fake.addHasDeadline = ctx.Deadline()
 	fake.gotSubscriber = subscriber
 	fake.gotRequest = request
 	return domain.SubscriptionList{Repositories: fake.subscriptions, Authors: fake.authorSubscriptions}, fake.err
@@ -107,11 +111,20 @@ type fakeAuthorDirectory struct {
 	gotQuery     string
 	cachedCalls  int
 	gotCachedIDs []string
+
+	waitsForDeadline bool
 }
 
-func (fake *fakeAuthorDirectory) List(_ context.Context, query string) ([]domain.Author, error) {
+func (fake *fakeAuthorDirectory) List(ctx context.Context, query string) ([]domain.Author, error) {
 	fake.listCalls++
 	fake.gotQuery = query
+	if fake.waitsForDeadline {
+		select {
+		case <-ctx.Done():
+			return nil, domain.ErrAuthorDirectoryUnavailable
+		case <-time.After(2 * time.Second):
+		}
+	}
 	return fake.listed, fake.err
 }
 
@@ -146,6 +159,10 @@ type feedFixture struct {
 }
 
 func newFeedFixture() feedFixture {
+	return newFeedFixtureWithAuthorTimeout(domain.AuthorRequestTimeout)
+}
+
+func newFeedFixtureWithAuthorTimeout(authorRequestTimeout time.Duration) feedFixture {
 	fixture := feedFixture{
 		subscriptions: &fakeSubscriptions{},
 		authors:       &fakeAuthorDirectory{},
@@ -159,6 +176,8 @@ func newFeedFixture() feedFixture {
 		PullRequests:  fixture.pullRequests,
 		Authors:       fixture.authors,
 		Logger:        logger,
+
+		AuthorRequestTimeout: authorRequestTimeout,
 	}) {
 		fixture.mux.Handle(route.Pattern, route.Handler)
 	}

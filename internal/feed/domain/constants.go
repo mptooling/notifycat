@@ -38,6 +38,9 @@ const (
 	EmailSeparator                  = "@"
 )
 
+// AuthorRequestTimeout caps how long GET /api/v1/authors and POST /api/v1/subs wait for the author directory.
+const AuthorRequestTimeout = 10 * time.Second
+
 // AuthorDirectoryRefreshTimeout caps one shared refresh of an organization's member list.
 const AuthorDirectoryRefreshTimeout = time.Minute
 
