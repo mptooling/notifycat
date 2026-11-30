@@ -19,38 +19,42 @@ import (
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 type fakeSubscriptions struct {
-	subscriptions  []domain.Subscription
-	available      domain.ConfiguredRepositories
-	err            error
-	listCalls      int
-	addCalls       int
-	removeCalls    int
-	availableCalls int
-	gotSubscriber  domain.Subscriber
-	gotRequest     domain.SubscriptionRequest
-	gotChange      domain.TypeChange
-	changeCalls    int
-	gotID          int64
+	subscriptions       []domain.Subscription
+	authorSubscriptions []domain.AuthorSubscription
+	available           domain.ConfiguredRepositories
+	err                 error
+	listCalls           int
+	addCalls            int
+	removeCalls         int
+	availableCalls      int
+	gotSubscriber       domain.Subscriber
+	gotRequest          domain.SubscriptionRequest
+	gotChange           domain.TypeChange
+	changeCalls         int
+	gotID               int64
+
+	removeAuthorCalls int
+	gotAuthorID       int64
 }
 
 func (fake *fakeSubscriptions) List(_ context.Context, subscriber domain.Subscriber) (domain.SubscriptionList, error) {
 	fake.listCalls++
 	fake.gotSubscriber = subscriber
-	return domain.SubscriptionList{Repositories: fake.subscriptions, Authors: []domain.AuthorSubscription{}}, fake.err
+	return domain.SubscriptionList{Repositories: fake.subscriptions, Authors: fake.authorSubscriptions}, fake.err
 }
 
 func (fake *fakeSubscriptions) Add(_ context.Context, subscriber domain.Subscriber, request domain.SubscriptionRequest) (domain.SubscriptionList, error) {
 	fake.addCalls++
 	fake.gotSubscriber = subscriber
 	fake.gotRequest = request
-	return domain.SubscriptionList{Repositories: fake.subscriptions, Authors: []domain.AuthorSubscription{}}, fake.err
+	return domain.SubscriptionList{Repositories: fake.subscriptions, Authors: fake.authorSubscriptions}, fake.err
 }
 
 func (fake *fakeSubscriptions) ChangeType(_ context.Context, subscriber domain.Subscriber, change domain.TypeChange) (domain.SubscriptionList, error) {
 	fake.changeCalls++
 	fake.gotSubscriber = subscriber
 	fake.gotChange = change
-	return domain.SubscriptionList{Repositories: fake.subscriptions, Authors: []domain.AuthorSubscription{}}, fake.err
+	return domain.SubscriptionList{Repositories: fake.subscriptions, Authors: fake.authorSubscriptions}, fake.err
 }
 
 func (fake *fakeSubscriptions) Remove(_ context.Context, subscriber domain.Subscriber, id int64) error {
@@ -60,8 +64,11 @@ func (fake *fakeSubscriptions) Remove(_ context.Context, subscriber domain.Subsc
 	return fake.err
 }
 
-func (fake *fakeSubscriptions) RemoveAuthor(context.Context, domain.Subscriber, int64) error {
-	return errors.New("not used in this test")
+func (fake *fakeSubscriptions) RemoveAuthor(_ context.Context, subscriber domain.Subscriber, id int64) error {
+	fake.removeAuthorCalls++
+	fake.gotSubscriber = subscriber
+	fake.gotAuthorID = id
+	return fake.err
 }
 
 func (fake *fakeSubscriptions) Available() domain.ConfiguredRepositories {
@@ -91,8 +98,43 @@ func (fake *fakePullRequests) Since(_ context.Context, subscriber domain.Subscri
 	return fake.pullRequests, fake.err
 }
 
+type fakeAuthorDirectory struct {
+	listed       []domain.Author
+	cached       map[string]domain.Author
+	err          error
+	listCalls    int
+	resolveCalls int
+	gotQuery     string
+	cachedCalls  int
+	gotCachedIDs []string
+}
+
+func (fake *fakeAuthorDirectory) List(_ context.Context, query string) ([]domain.Author, error) {
+	fake.listCalls++
+	fake.gotQuery = query
+	return fake.listed, fake.err
+}
+
+func (fake *fakeAuthorDirectory) Resolve(context.Context, string) (domain.AuthorLookup, error) {
+	fake.resolveCalls++
+	return domain.AuthorLookup{}, errors.New("the handler never resolves a value")
+}
+
+func (fake *fakeAuthorDirectory) Cached(ids []string) map[string]domain.Author {
+	fake.cachedCalls++
+	fake.gotCachedIDs = ids
+	found := map[string]domain.Author{}
+	for _, id := range ids {
+		if author, ok := fake.cached[id]; ok {
+			found[id] = author
+		}
+	}
+	return found
+}
+
 type feedFixture struct {
 	subscriptions *fakeSubscriptions
+	authors       *fakeAuthorDirectory
 	pullRequests  *fakePullRequests
 	logs          *bytes.Buffer
 	mux           *http.ServeMux
@@ -101,12 +143,18 @@ type feedFixture struct {
 func newFeedFixture() feedFixture {
 	fixture := feedFixture{
 		subscriptions: &fakeSubscriptions{},
+		authors:       &fakeAuthorDirectory{},
 		pullRequests:  &fakePullRequests{},
 		logs:          &bytes.Buffer{},
 		mux:           http.NewServeMux(),
 	}
 	logger := slog.New(slog.NewTextHandler(fixture.logs, nil))
-	for _, route := range infrastructure.NewRoutes(fixture.subscriptions, fixture.pullRequests, logger) {
+	for _, route := range infrastructure.NewRoutes(domain.RoutesParams{
+		Subscriptions: fixture.subscriptions,
+		PullRequests:  fixture.pullRequests,
+		Authors:       fixture.authors,
+		Logger:        logger,
+	}) {
 		fixture.mux.Handle(route.Pattern, route.Handler)
 	}
 	return fixture

@@ -1,6 +1,7 @@
 package infrastructure
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,7 @@ import (
 type addSubscriptionsRequest struct {
 	Repositories []string `json:"repositories"`
 	Type         string   `json:"type"`
+	Authors      []string `json:"authors"`
 }
 
 type changeSubscriptionsRequest struct {
@@ -29,8 +31,32 @@ type subscriptionResponse struct {
 	CreatedAt  string `json:"created_at"`
 }
 
+type authorSubscriptionResponse struct {
+	ID        int64  `json:"id"`
+	AuthorID  string `json:"author_id"`
+	Nickname  string `json:"nickname,omitempty"`
+	Name      string `json:"name,omitempty"`
+	CreatedAt string `json:"created_at"`
+}
+
 type listSubscriptionsResponse struct {
-	Subscriptions []subscriptionResponse `json:"subscriptions"`
+	Subscriptions []subscriptionResponse       `json:"subscriptions"`
+	Authors       []authorSubscriptionResponse `json:"authors"`
+}
+
+type authorsErrorResponse struct {
+	Error   string   `json:"error"`
+	Authors []string `json:"authors"`
+}
+
+type ambiguousAuthorsErrorResponse struct {
+	Error   string                `json:"error"`
+	Matches []authorMatchResponse `json:"matches"`
+}
+
+type authorMatchResponse struct {
+	Query      string           `json:"query"`
+	Candidates []authorResponse `json:"candidates"`
 }
 
 type repositoriesErrorResponse struct {
@@ -40,6 +66,7 @@ type repositoriesErrorResponse struct {
 
 type subsHandler struct {
 	subscriptions domain.Subscriptions
+	authors       domain.AuthorDirectory
 	logger        *slog.Logger
 }
 
@@ -54,7 +81,7 @@ func (handler *subsHandler) list(w http.ResponseWriter, request *http.Request) {
 		writeInternal(w, request, handler.logger, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, toListSubscriptionsResponse(subscriptions.Repositories))
+	httpx.WriteJSON(w, http.StatusOK, handler.toListSubscriptionsResponse(subscriptions))
 }
 
 func (handler *subsHandler) add(w http.ResponseWriter, request *http.Request) {
@@ -70,12 +97,13 @@ func (handler *subsHandler) add(w http.ResponseWriter, request *http.Request) {
 	}
 	subscriptions, err := handler.subscriptions.Add(request.Context(), subscriber, domain.SubscriptionRequest{
 		Repositories: body.Repositories,
+		Authors:      body.Authors,
 		Type:         domain.SubscriptionType(body.Type),
 	})
 	if handler.writeSubscriptionsError(w, request, err) {
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, toListSubscriptionsResponse(subscriptions.Repositories))
+	httpx.WriteJSON(w, http.StatusOK, handler.toListSubscriptionsResponse(subscriptions))
 }
 
 func (handler *subsHandler) change(w http.ResponseWriter, request *http.Request) {
@@ -99,12 +127,14 @@ func (handler *subsHandler) change(w http.ResponseWriter, request *http.Request)
 	if handler.writeSubscriptionsError(w, request, err) {
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, toListSubscriptionsResponse(subscriptions.Repositories))
+	httpx.WriteJSON(w, http.StatusOK, handler.toListSubscriptionsResponse(subscriptions))
 }
 
 func (handler *subsHandler) writeSubscriptionsError(w http.ResponseWriter, request *http.Request, err error) bool {
 	var unknown *domain.UnknownRepositoriesError
 	var notSubscribed *domain.NotSubscribedError
+	var unknownAuthors *domain.UnknownAuthorsError
+	var ambiguousAuthors *domain.AmbiguousAuthorsError
 	switch {
 	case err == nil:
 		return false
@@ -120,6 +150,20 @@ func (handler *subsHandler) writeSubscriptionsError(w http.ResponseWriter, reque
 			Error:        string(domain.ErrorCodeNotSubscribed),
 			Repositories: notSubscribed.Repositories,
 		})
+	case errors.As(err, &unknownAuthors):
+		httpx.WriteJSON(w, http.StatusBadRequest, authorsErrorResponse{
+			Error:   string(domain.ErrorCodeUnknownAuthor),
+			Authors: append([]string{}, unknownAuthors.Authors...),
+		})
+	case errors.As(err, &ambiguousAuthors):
+		httpx.WriteJSON(w, http.StatusBadRequest, ambiguousAuthorsErrorResponse{
+			Error:   string(domain.ErrorCodeAmbiguousAuthor),
+			Matches: toAuthorMatchResponses(ambiguousAuthors.Matches),
+		})
+	case errors.Is(err, domain.ErrAuthorDirectoryUnavailable):
+		httpx.WriteError(w, http.StatusServiceUnavailable, string(domain.ErrorCodeAuthorDirectoryUnavailable))
+	case errors.Is(err, domain.ErrTooManyAuthorSubscriptions):
+		httpx.WriteError(w, http.StatusBadRequest, string(domain.ErrorCodeTooManySubscriptions))
 	case errors.Is(err, domain.ErrInvalidType):
 		httpx.WriteError(w, http.StatusBadRequest, string(domain.ErrorCodeInvalidType))
 	case errors.Is(err, domain.ErrTooManySubscriptions):
@@ -131,6 +175,18 @@ func (handler *subsHandler) writeSubscriptionsError(w http.ResponseWriter, reque
 }
 
 func (handler *subsHandler) remove(w http.ResponseWriter, request *http.Request) {
+	handler.removeSubscription(w, request, handler.subscriptions.Remove)
+}
+
+func (handler *subsHandler) removeAuthor(w http.ResponseWriter, request *http.Request) {
+	handler.removeSubscription(w, request, handler.subscriptions.RemoveAuthor)
+}
+
+func (handler *subsHandler) removeSubscription(
+	w http.ResponseWriter,
+	request *http.Request,
+	remove func(ctx context.Context, subscriber domain.Subscriber, id int64) error,
+) {
 	subscriber, ok := subscriberFrom(request)
 	if !ok {
 		writeUnauthorized(w)
@@ -141,7 +197,7 @@ func (handler *subsHandler) remove(w http.ResponseWriter, request *http.Request)
 		httpx.WriteError(w, http.StatusNotFound, string(domain.ErrorCodeNotFound))
 		return
 	}
-	err = handler.subscriptions.Remove(request.Context(), subscriber, id)
+	err = remove(request.Context(), subscriber, id)
 	if errors.Is(err, domain.ErrSubscriptionNotFound) {
 		httpx.WriteError(w, http.StatusNotFound, string(domain.ErrorCodeNotFound))
 		return
@@ -177,9 +233,12 @@ func decodeSubscriptionsBody[Body any](w http.ResponseWriter, request *http.Requ
 	return body, true
 }
 
-func toListSubscriptionsResponse(subscriptions []domain.Subscription) listSubscriptionsResponse {
-	response := listSubscriptionsResponse{Subscriptions: make([]subscriptionResponse, 0, len(subscriptions))}
-	for _, subscription := range subscriptions {
+func (handler *subsHandler) toListSubscriptionsResponse(list domain.SubscriptionList) listSubscriptionsResponse {
+	response := listSubscriptionsResponse{
+		Subscriptions: make([]subscriptionResponse, 0, len(list.Repositories)),
+		Authors:       make([]authorSubscriptionResponse, 0, len(list.Authors)),
+	}
+	for _, subscription := range list.Repositories {
 		response.Subscriptions = append(response.Subscriptions, subscriptionResponse{
 			ID:         subscription.ID,
 			Repository: subscription.Repository,
@@ -187,5 +246,35 @@ func toListSubscriptionsResponse(subscriptions []domain.Subscription) listSubscr
 			CreatedAt:  formatTime(subscription.CreatedAt),
 		})
 	}
+	cached := handler.cachedAuthors(list.Authors)
+	for _, subscription := range list.Authors {
+		author := cached[subscription.AuthorID]
+		response.Authors = append(response.Authors, authorSubscriptionResponse{
+			ID:        subscription.ID,
+			AuthorID:  subscription.AuthorID,
+			Nickname:  author.Nickname,
+			Name:      author.Name,
+			CreatedAt: formatTime(subscription.CreatedAt),
+		})
+	}
 	return response
+}
+
+func (handler *subsHandler) cachedAuthors(subscriptions []domain.AuthorSubscription) map[string]domain.Author {
+	if len(subscriptions) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(subscriptions))
+	for _, subscription := range subscriptions {
+		ids = append(ids, subscription.AuthorID)
+	}
+	return handler.authors.Cached(ids)
+}
+
+func toAuthorMatchResponses(matches []domain.AuthorMatch) []authorMatchResponse {
+	responses := make([]authorMatchResponse, 0, len(matches))
+	for _, match := range matches {
+		responses = append(responses, authorMatchResponse{Query: match.Query, Candidates: toAuthorResponses(match.Candidates)})
+	}
+	return responses
 }

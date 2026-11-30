@@ -11,10 +11,11 @@ import (
 )
 
 // NewRoutes returns the agent feed routes; the caller guards them with the bearer middleware.
-func NewRoutes(subscriptions domain.Subscriptions, pullRequests domain.PullRequests, logger *slog.Logger) []httpx.Route {
-	subscriptionsHandler := &subsHandler{subscriptions: subscriptions, logger: logger}
-	pullRequestsHandler := &prsHandler{pullRequests: pullRequests, logger: logger}
-	repositoriesHandler := &reposHandler{subscriptions: subscriptions}
+func NewRoutes(params domain.RoutesParams) []httpx.Route {
+	subscriptionsHandler := &subsHandler{subscriptions: params.Subscriptions, authors: params.Authors, logger: params.Logger}
+	pullRequestsHandler := &prsHandler{pullRequests: params.PullRequests, logger: params.Logger}
+	repositoriesHandler := &reposHandler{subscriptions: params.Subscriptions}
+	authorsHandler := &authorsHandler{authors: params.Authors, logger: params.Logger}
 	return []httpx.Route{
 		{Pattern: domain.ListSubscriptionsPattern, Handler: http.HandlerFunc(subscriptionsHandler.list)},
 		{Pattern: domain.AddSubscriptionsPattern, Handler: http.HandlerFunc(subscriptionsHandler.add)},
@@ -22,6 +23,8 @@ func NewRoutes(subscriptions domain.Subscriptions, pullRequests domain.PullReque
 		{Pattern: domain.RemoveSubscriptionPattern, Handler: http.HandlerFunc(subscriptionsHandler.remove)},
 		{Pattern: domain.PullRequestsPattern, Handler: http.HandlerFunc(pullRequestsHandler.list)},
 		{Pattern: domain.RepositoriesPattern, Handler: http.HandlerFunc(repositoriesHandler.list)},
+		{Pattern: domain.AuthorsPattern, Handler: http.HandlerFunc(authorsHandler.list)},
+		{Pattern: domain.RemoveAuthorSubscriptionPattern, Handler: http.HandlerFunc(subscriptionsHandler.removeAuthor)},
 	}
 }
 

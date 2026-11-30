@@ -30,7 +30,6 @@ import (
 	digestdomain "github.com/mptooling/notifycat/internal/digest/domain"
 	digestinfra "github.com/mptooling/notifycat/internal/digest/infrastructure"
 	"github.com/mptooling/notifycat/internal/feed"
-	feedinfra "github.com/mptooling/notifycat/internal/feed/infrastructure"
 	"github.com/mptooling/notifycat/internal/kernel"
 	maintenanceapp "github.com/mptooling/notifycat/internal/maintenance/application"
 	maintenancedomain "github.com/mptooling/notifycat/internal/maintenance/domain"
@@ -94,7 +93,7 @@ var Module = fx.Module("runtime",
 		buildCleanupScheduler,
 		buildDigestScheduler,
 		buildScheduledRunner,
-		AsAgentAPIRoutes(feedinfra.NewRoutes),
+		AsAgentAPIRoutes(provideFeedRoutes),
 		buildMux,
 		buildServer,
 		buildAdminServer,

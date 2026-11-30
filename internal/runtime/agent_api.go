@@ -8,6 +8,8 @@ import (
 
 	accessdomain "github.com/mptooling/notifycat/internal/access/domain"
 	accessinfra "github.com/mptooling/notifycat/internal/access/infrastructure"
+	feeddomain "github.com/mptooling/notifycat/internal/feed/domain"
+	feedinfra "github.com/mptooling/notifycat/internal/feed/infrastructure"
 	"github.com/mptooling/notifycat/internal/platform/config"
 	"github.com/mptooling/notifycat/internal/platform/httpx"
 )
@@ -16,6 +18,10 @@ import (
 // routes are served on the public mux behind Bearer token authentication.
 func AsAgentAPIRoutes(constructor any) any {
 	return fx.Annotate(constructor, fx.ResultTags(`group:"agent_api_routes,flatten"`))
+}
+
+func provideFeedRoutes(subscriptions feeddomain.Subscriptions, pullRequests feeddomain.PullRequests, logger *slog.Logger) []httpx.Route {
+	return feedinfra.NewRoutes(feeddomain.RoutesParams{Subscriptions: subscriptions, PullRequests: pullRequests, Logger: logger})
 }
 
 // AdminServer is the admin API server on the private admin port.
